@@ -2524,6 +2524,7 @@ const App = {
   },
 
   setWargaViewMode(mode) {
+    AppState._manualWargaViewMode = true;
     AppState.wargaViewMode = mode;
     try {
       localStorage.setItem('rukunku_warga_view_mode', mode);
@@ -2533,7 +2534,9 @@ const App = {
 
   applyWargaViewMode() {
     let mode = AppState.wargaViewMode;
-    if (!mode) {
+    if (window.innerWidth <= 768 && !AppState._manualWargaViewMode) {
+      mode = 'cards';
+    } else if (!mode) {
       try {
         mode = localStorage.getItem('rukunku_warga_view_mode');
       } catch (e) {}

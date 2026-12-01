@@ -22,7 +22,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   
   <!-- Custom Modern Stylesheet -->
-  <link rel="stylesheet" href="css/style.css?v=20261201_01">
+  <link rel="stylesheet" href="css/style.css?v=20261201_02">
 </head>
 <body>
 
@@ -371,11 +371,11 @@
           </a>
           <a class="sidebar-sublink pengurus-only" onclick="CloudSync.openSyncModal('rt');">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
-            <span>Google Sheets RT</span>
+            <span>Database Cloud RT</span>
           </a>
           <a class="sidebar-sublink masjid-only" style="display: none;" onclick="CloudSync.openSyncModal('masjid');">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
-            <span>Google Sheets Masjid</span>
+            <span>Database Cloud Masjid</span>
           </a>
           <a class="sidebar-sublink masjid-only" style="display: none;" onclick="App.openPengaturanMasjidModal()">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -773,21 +773,17 @@
               <h1 class="page-title">Data Administrasi Warga</h1>
               <p class="page-subtitle" id="totalWargaCount">Kepala Keluarga Terdaftar</p>
             </div>
-            <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-              <button type="button" class="btn-outline-pill" onclick="CloudSync.pullFromSheets()" title="Tarik pembaruan data warga terbaru dari Google Sheets">
-                <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
-                <span>Segarkan Data</span>
-              </button>
+            <div class="warga-header-actions">
               <button class="btn-outline-pill pengurus-only" onclick="App.openKelolaBlokModal()">
                 <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
-                <span>Kelola Blok RT</span>
+                <span>Blok RT</span>
               </button>
               <button class="btn-outline-pill pengurus-only" onclick="App.switchTab('kelola-petugas')">
                 <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-                <span>Petugas Penagih</span>
+                <span>Petugas</span>
               </button>
-              <button class="btn-teal-pill pengurus-only" onclick="App.openAddResidentModal()">
-                <svg viewBox="0 0 24 24" fill="none"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              <button class="btn-teal-pill pengurus-only warga-add-btn" onclick="App.openAddResidentModal()">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                 <span>Tambah Warga</span>
               </button>
             </div>
@@ -892,8 +888,8 @@
                 <span>🏷️ Kelola Kategori</span>
               </button>
               <button class="btn-teal-pill pengurus-only" onclick="App.openCatatKasModal()">
-                <svg viewBox="0 0 24 24" fill="none"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                <span>+ Catat Kas Masuk/Keluar</span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>Catat Kas Masuk/Keluar</span>
               </button>
             </div>
           </div>
@@ -1005,33 +1001,33 @@
             </div>
           </div>
 
-          <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px; padding: 12px 18px; margin-bottom: 20px; display: flex; align-items: center; justify-content: space-between; font-size: 12px; flex-wrap: wrap; gap: 10px;">
-            <div style="display: flex; align-items: center; gap: 14px; flex-wrap: wrap;">
-              <span><strong>Keterangan:</strong></span>
-              <span><span class="matrix-badge-lunas">✓</span> Lunas</span>
-              <span><span class="matrix-badge-lunas locked">✓ 🔒</span> Lunas Terkunci (Petugas)</span>
-              <span><span class="matrix-badge-pending">⏳</span> Menunggu Verifikasi</span>
-              <span><span class="matrix-badge-belum">✗</span> Belum Bayar</span>
+          <div class="dues-legend-card">
+            <div class="dues-legend-items">
+              <span class="dues-legend-label"><strong>Keterangan:</strong></span>
+              <span class="dues-legend-chip"><span class="matrix-badge-lunas">✓</span> Lunas</span>
+              <span class="dues-legend-chip"><span class="matrix-badge-lunas locked">✓ 🔒</span> Terkunci</span>
+              <span class="dues-legend-chip"><span class="matrix-badge-pending">⏳</span> Pending</span>
+              <span class="dues-legend-chip"><span class="matrix-badge-belum">✗</span> Belum Bayar</span>
             </div>
-            <div class="pengurus-petugas-only" style="color: #64748b;">
-              🔒 <em>Status Lunas dikunci otomatis untuk Petugas demi keamanan kas. Koreksi keliru ceklist hanya via konfirmasi Admin RT.</em>
+            <div class="pengurus-petugas-only dues-legend-note">
+              🔒 <em>Status Lunas dikunci otomatis untuk Petugas demi keamanan kas. Koreksi hanya via Admin RT.</em>
             </div>
           </div>
 
           <!-- Filter & Pencarian Warga Matriks Iuran (Untuk Petugas & Pengurus) -->
-          <div class="action-filter-bar" style="margin-bottom: 18px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; background: #ffffff; padding: 12px 16px; border-radius: 14px; border: 1px solid #e2e8f0; box-shadow: 0 2px 6px rgba(0,0,0,0.02);">
-            <div style="position: relative; flex: 1; min-width: 250px; max-width: 480px;">
-              <svg style="position: absolute; left: 14px; top: 50%; transform: translateY(-50%); width: 17px; height: 17px; color: #94a3b8; pointer-events: none;" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <div class="action-filter-bar dues-filter-bar">
+            <div class="dues-search-wrap">
+              <svg class="dues-search-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <circle cx="11" cy="11" r="8"></circle>
                 <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
               </svg>
-              <input type="text" id="duesSearchInput" class="form-control" placeholder="Cari nama kepala keluarga, no. rumah, alamat..." oninput="App.onDuesSearch(this.value)" style="padding-left: 42px; padding-right: 36px; border-radius: 9999px; height: 40px; font-size: 13.5px; background: #f8fafc; border: 1px solid #cbd5e1;">
-              <button type="button" id="btnDuesSearchClear" onclick="App.clearDuesSearch()" style="display: none; position: absolute; right: 12px; top: 50%; transform: translateY(-50%); background: none; border: none; font-size: 18px; color: #94a3b8; cursor: pointer; padding: 0 4px;" title="Reset pencarian">&times;</button>
+              <input type="text" id="duesSearchInput" class="form-control dues-search-input" placeholder="Cari nama, blok, no. rumah..." oninput="App.onDuesSearch(this.value)">
+              <button type="button" id="btnDuesSearchClear" onclick="App.clearDuesSearch()" class="dues-search-clear" title="Reset pencarian">&times;</button>
             </div>
             
-            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <div class="dues-filter-controls">
               <!-- Pilihan Tahun Penagihan Aktif (Multi-Tahun Otomatis) -->
-              <select id="duesYearSelect" class="form-control" onchange="App.onDuesYearChange(this.value)" style="width: auto; border-radius: 9999px; height: 40px; font-size: 13px; padding: 0 14px; background: #f0fdfa; border: 1px solid #0d9488; font-weight: 800; color: #0f766e;" title="Pilih Tahun Iuran">
+              <select id="duesYearSelect" class="form-control dues-filter-select dues-year-select" onchange="App.onDuesYearChange(this.value)" title="Pilih Tahun Iuran">
                 <option value="2025">Tahun 2025</option>
                 <option value="2026">Tahun 2026</option>
                 <option value="2027">Tahun 2027</option>
@@ -1041,7 +1037,7 @@
               </select>
 
               <!-- Pilihan Bulan Penagihan Aktif -->
-              <select id="duesMonthSelect" class="form-control" onchange="App.onDuesMonthChange(this.value)" style="width: auto; border-radius: 9999px; height: 40px; font-size: 13px; padding: 0 14px; background: #f8fafc; border: 1px solid #cbd5e1; font-weight: 700; color: #334155;">
+              <select id="duesMonthSelect" class="form-control dues-filter-select" onchange="App.onDuesMonthChange(this.value)">
                 <option value="1">Januari</option>
                 <option value="2">Februari</option>
                 <option value="3">Maret</option>
@@ -1057,14 +1053,14 @@
               </select>
 
               <!-- Filter status bulan berjalan -->
-              <select id="duesStatusFilter" class="form-control" onchange="App.onDuesStatusFilter(this.value)" style="width: auto; border-radius: 9999px; height: 40px; font-size: 13px; padding: 0 14px; background: #f8fafc; border: 1px solid #cbd5e1;">
-                <option value="all">Semua Status Iuran</option>
+              <select id="duesStatusFilter" class="form-control dues-filter-select" onchange="App.onDuesStatusFilter(this.value)">
+                <option value="all">Semua Status</option>
                 <option value="lunas">Hanya Lunas</option>
-                <option value="belum">Hanya Belum Bayar</option>
+                <option value="belum">Belum Bayar</option>
               </select>
 
               <!-- Badge Scope & KK Count -->
-              <span class="badge-block" id="duesScopeCountBadge" style="font-size: 12px; padding: 7px 14px; background: #f0fdfa; color: #0d9488; border: 1px solid #99f6e4; font-weight: 700;">
+              <span class="badge-block dues-scope-badge" id="duesScopeCountBadge">
                 Memuat warga...
               </span>
             </div>
@@ -3335,11 +3331,11 @@
   <!-- Supabase Official JS SDK via CDN -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <!-- Scripts with cache-busting -->
-  <script src="js/data.js?v=20261201_01"></script>
-  <script src="js/supabase-sync.js?v=20261201_01"></script>
-  <script src="js/cloud-sync.js?v=20261201_01"></script>
-  <script src="js/report-pdf.js?v=20261201_01"></script>
-  <script src="js/app.js?v=20261201_01"></script>
+  <script src="js/data.js?v=20261201_02"></script>
+  <script src="js/supabase-sync.js?v=20261201_02"></script>
+  <script src="js/cloud-sync.js?v=20261201_02"></script>
+  <script src="js/report-pdf.js?v=20261201_02"></script>
+  <script src="js/app.js?v=20261201_02"></script>
 
   <script>
     // Set default date picker values to today (bulletproof ready check)

@@ -1,7 +1,11 @@
 node_modules/
 www/
+.vercel/
 android/build/
 android/.gradle/
 android/app/build/
 .DS_Store
 Thumbs.db
+
+.vercel
+.env*

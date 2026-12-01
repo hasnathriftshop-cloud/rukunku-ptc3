@@ -663,6 +663,8 @@ body::after {
   width: 16px;
   height: 16px;
   stroke-width: 2.3;
+  stroke: currentColor;
+  flex-shrink: 0;
 }
 
 /* Secondary Button Pill */
@@ -679,6 +681,13 @@ body::after {
   font-weight: 500;
   cursor: pointer;
   transition: all 0.2s ease;
+}
+
+.btn-outline-pill svg {
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  flex-shrink: 0;
 }
 
 .btn-outline-pill:hover {
@@ -818,28 +827,36 @@ body::after {
   align-items: flex-end;
   position: relative;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   height: 220px;
   gap: 8px;
 }
 
 .y-axis-labels {
-  width: 58px;
-  min-width: 58px;
+  width: 56px;
+  min-width: 56px;
   height: 180px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--text-light);
   font-weight: 600;
   text-align: right;
-  padding-right: 8px;
+  padding-right: 6px;
   padding-bottom: 2px;
   user-select: none;
 }
 
+.y-axis-labels div {
+  white-space: nowrap;
+}
+
 .chart-scroll-track {
   flex: 1;
+  min-width: 0;
+  max-width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
   -webkit-overflow-scrolling: touch;
@@ -2272,7 +2289,11 @@ textarea.form-control {
 
 /* Smart Phones & Tablets (Edge-to-Edge Responsive Layout) */
 @media (max-width: 768px) {
-  body {
+  html, body {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100vw !important;
+    overflow-x: hidden !important;
     padding: 0 !important;
     margin: 0 !important;
     background: #ffffff !important;
@@ -2288,12 +2309,37 @@ textarea.form-control {
     box-shadow: none !important;
     width: 100% !important;
     max-width: 100% !important;
+    min-width: 0 !important;
     min-height: 100vh !important;
+    overflow-x: hidden !important;
   }
 
   .main-wrapper {
     border-radius: 0 !important;
     min-height: calc(100vh - 65px);
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    overflow-x: hidden !important;
+  }
+
+  .content-body {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    padding: 16px 14px calc(84px + env(safe-area-inset-bottom, 0px)) !important;
+    overflow-x: hidden !important;
+  }
+
+  .view-panel,
+  .bottom-dashboard-grid,
+  .activity-card,
+  .promo-card-widget,
+  .chart-section,
+  .data-table-container {
+    min-width: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
   }
 
   .sidebar {
@@ -2303,7 +2349,7 @@ textarea.form-control {
   .top-header {
     flex-direction: column-reverse;
     height: auto;
-    padding: 12px 16px;
+    padding: 10px 14px;
     gap: 10px;
   }
 
@@ -2328,33 +2374,53 @@ textarea.form-control {
     padding: 5px 10px;
     font-size: 11px;
     gap: 6px;
+    flex-shrink: 0;
   }
 
   .user-profile {
-    max-width: 180px;
-    overflow: hidden;
+    flex: 1;
+    min-width: 0;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 2px 4px;
+  }
+
+  .user-info {
+    min-width: 0;
   }
 
   .user-name {
-    max-width: 120px;
+    max-width: 150px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    font-size: 13px;
+    font-size: 12.5px;
   }
 
   .user-role-text {
+    max-width: 150px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     font-size: 10.5px;
   }
 
   .page-title-row {
     flex-direction: column;
-    align-items: flex-start;
+    align-items: stretch;
     gap: 12px;
   }
 
+  .page-title {
+    font-size: 18px;
+  }
+
+  .page-subtitle {
+    font-size: 12px;
+  }
+
   .page-title-row > div:last-child {
-    width: 100%;
+    width: 100% !important;
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
@@ -2362,25 +2428,81 @@ textarea.form-control {
 
   .page-title-row .btn-teal-pill,
   .page-title-row .btn-outline-pill {
-    flex: 1;
-    min-width: 130px;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 44px;
+    padding: 9px 14px;
+    font-size: 12.5px;
+    white-space: nowrap;
     justify-content: center;
     text-align: center;
+  }
+
+  .warga-header-actions {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    width: 100%;
+  }
+
+  .warga-header-actions .warga-add-btn {
+    grid-column: span 2;
+  }
+
+  /* Transaction row compact wrap on mobile to prevent horizontal overflow */
+  .transaction-row {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 12px;
+  }
+
+  .tx-left {
+    flex: 1 1 100%;
+    min-width: 0;
+    gap: 10px;
+  }
+
+  .tx-middle {
+    margin: 0 !important;
+    flex: 1;
+    justify-content: flex-start;
+    gap: 10px;
+  }
+
+  .tx-amount {
+    min-width: auto;
+    font-size: 13.5px;
+  }
+
+  .tx-right {
+    gap: 8px;
+    margin-left: auto;
+  }
+
+  .tx-date {
+    min-width: auto;
+    font-size: 11px;
   }
 
   .form-row {
     grid-template-columns: 1fr;
   }
 
-  /* iOS Auto-Zoom Prevention for Form Inputs */
-  input[type="text"],
+  /* Clean font sizing on mobile without bloating filter selects */
+  input[type="text"]:not(.search-input):not(.dues-search-input),
   input[type="number"],
   input[type="password"],
   input[type="date"],
   input[type="email"],
-  select,
   textarea {
-    font-size: 16px !important;
+    font-size: 15px !important;
+  }
+
+  select.select-filter,
+  select.dues-filter-select,
+  select.masjid-filter-select,
+  select#chartPeriodSelect {
+    font-size: 13px !important;
   }
 
   /* Chart Responsiveness */
@@ -3876,6 +3998,183 @@ textarea.form-control {
 @media (max-width: 768px) {
   .pwa-header-install-btn {
     display: none !important;
+  }
+}
+
+/* =========================================================================
+   CLEAN DUES MATRIX LEGEND & FILTER BAR (DESKTOP + MOBILE 2-COL GRID)
+   ========================================================================= */
+.warga-header-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dues-legend-card {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dues-legend-items {
+  display: flex;
+  align-items: center;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+}
+
+.dues-legend-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: #334155;
+}
+
+.dues-legend-note {
+  color: #64748b;
+  font-size: 11.5px;
+}
+
+.dues-filter-bar {
+  margin-bottom: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  background: #ffffff;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.02);
+}
+
+.dues-search-wrap {
+  position: relative;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.dues-search-icon {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 16px;
+  color: #94a3b8;
+  pointer-events: none;
+}
+
+.dues-search-input {
+  width: 100%;
+  padding: 0 34px 0 36px;
+  border-radius: 10px;
+  height: 42px;
+  font-size: 13.5px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+}
+
+.dues-search-clear {
+  display: none;
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: none;
+  border: none;
+  font-size: 18px;
+  color: #94a3b8;
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+.dues-filter-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dues-filter-select {
+  width: auto;
+  border-radius: 10px;
+  height: 42px;
+  font-size: 13px;
+  padding: 0 12px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  font-weight: 600;
+}
+
+.dues-year-select {
+  background: #f0fdfa;
+  border-color: #0d9488;
+  font-weight: 700;
+  color: #0f766e;
+}
+
+.dues-scope-badge {
+  font-size: 12px;
+  padding: 8px 12px;
+  background: #f0fdfa;
+  color: #0d9488;
+  border: 1px solid #99f6e4;
+  font-weight: 700;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+@media (max-width: 768px) {
+  .dues-legend-card {
+    padding: 8px 12px;
+  }
+
+  .dues-legend-items {
+    gap: 6px 10px;
+  }
+
+  .dues-legend-note {
+    display: none;
+  }
+
+  .dues-filter-bar {
+    padding: 10px;
+    gap: 8px;
+  }
+
+  .dues-search-wrap {
+    flex: 1 1 100%;
+  }
+
+  .dues-filter-controls {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: 100%;
+    gap: 8px;
+  }
+
+  .dues-filter-select,
+  .dues-scope-badge {
+    width: 100% !important;
+    min-height: 44px;
+    font-size: 12.5px !important;
+    text-align: center;
   }
 }
 
