@@ -645,6 +645,7 @@ body::after {
   color: #ffffff;
   padding: 10px 20px;
   border-radius: 24px;
+  font-family: inherit;
   font-size: 13px;
   font-weight: 600;
   border: none;
@@ -677,8 +678,9 @@ body::after {
   border: 1px solid var(--border-subtle);
   padding: 8px 16px;
   border-radius: 20px;
+  font-family: inherit;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
   cursor: pointer;
   transition: all 0.2s ease;
 }
@@ -2054,21 +2056,24 @@ body::after {
   color: #111827;
 }
 
-.btn-close-modal {
+.modal-header .btn-close-modal {
   background: #f1f5f9;
   border: none;
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   color: var(--text-muted);
+  font-size: 20px;
+  line-height: 1;
   transition: all 0.15s ease;
 }
 
-.btn-close-modal:hover {
+.modal-header .btn-close-modal:hover {
   background: #e2e8f0;
   color: var(--text-main);
 }
@@ -2104,6 +2109,7 @@ body::after {
   padding: 0 14px;
   border-radius: 12px;
   border: 1px solid var(--border-subtle);
+  font-family: inherit;
   font-size: 13.5px;
   color: var(--text-main);
   outline: none;
@@ -4175,6 +4181,186 @@ textarea.form-control {
     min-height: 44px;
     font-size: 12.5px !important;
     text-align: center;
+  }
+}
+
+/* =========================================================================
+   MODAL, KATEGORI & PETUGAS MOBILE POLISH
+   ========================================================================= */
+.btn-inline-manage {
+  padding: 4px 10px !important;
+  font-size: 11.5px !important;
+  min-height: 30px !important;
+  border-radius: 999px;
+}
+
+.modal-inline-add-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.cat-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  margin-bottom: 8px;
+}
+
+.cat-item-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+
+.cat-item-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.cat-item-title {
+  font-weight: 700;
+  color: #1e293b;
+  font-size: 13.5px;
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.cat-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: #64748b;
+}
+
+.cat-item-actions,
+.petugas-card-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.petugas-card-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.petugas-card-info {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.petugas-form-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
+@media (max-width: 768px) {
+  .modal-overlay {
+    padding: 12px;
+  }
+
+  .modal-card {
+    border-radius: 20px;
+    max-height: 92vh;
+  }
+
+  .modal-header {
+    padding: 16px 18px 14px;
+    gap: 10px;
+  }
+
+  .modal-title {
+    font-size: 16px;
+    line-height: 1.3;
+  }
+
+  .modal-header .btn-close-modal {
+    width: 36px;
+    height: 36px;
+  }
+
+  .modal-body {
+    padding: 16px 18px;
+    gap: 14px;
+  }
+
+  .modal-footer {
+    padding: 14px 18px 18px;
+    gap: 10px;
+    flex-wrap: wrap;
+    justify-content: stretch;
+  }
+
+  .modal-footer .btn-teal-pill,
+  .modal-footer .btn-outline-pill {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 44px;
+    padding: 10px 14px;
+    font-size: 13.5px;
+    justify-content: center;
+    text-align: center;
+  }
+
+  .modal-inline-add-row {
+    flex-direction: column;
+  }
+
+  .modal-inline-add-row .btn-teal-pill {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .cat-item-row {
+    align-items: flex-start;
+  }
+
+  .btn-icon-action {
+    width: 34px;
+    height: 34px;
+  }
+
+  .petugas-add-btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .petugas-form-card {
+    padding: 14px !important;
+  }
+
+  .petugas-form-actions {
+    width: 100%;
+  }
+
+  .petugas-form-actions .btn-outline-pill,
+  .petugas-form-actions .btn-teal-pill {
+    flex: 1 1 0;
+    min-height: 44px;
+    justify-content: center;
+    padding: 10px 12px;
+    font-size: 13px;
   }
 }
 

@@ -1101,30 +1101,22 @@ const App = {
       const isSystemDues = catName === 'Iuran Bulanan' || catName === 'Setoran Kas Iuran Blok';
 
       const row = document.createElement('div');
-      row.className = 'block-item-row';
-      row.style.display = 'flex';
-      row.style.alignItems = 'center';
-      row.style.justifyContent = 'space-between';
-      row.style.padding = '10px 14px';
-      row.style.background = '#f8fafc';
-      row.style.border = '1px solid #e2e8f0';
-      row.style.borderRadius = '12px';
-      row.style.marginBottom = '8px';
+      row.className = 'cat-item-row';
 
       const escapedCat = catName.replace(/'/g, "\\'");
 
       row.innerHTML = `
-        <div style="display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0;">
-          <span style="font-size: 15px;">${tab === 'masuk' ? '📥' : '📤'}</span>
-          <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-            <div style="font-weight: 700; color: #1e293b; font-size: 13.5px;">${catName}</div>
-            <div style="font-size: 11px; color: #64748b;">
+        <div class="cat-item-main">
+          <span style="font-size: 16px; line-height: 1.3; flex-shrink: 0;">${tab === 'masuk' ? '📥' : '📤'}</span>
+          <div class="cat-item-info">
+            <div class="cat-item-title">${catName}</div>
+            <div class="cat-item-meta">
               <span class="badge-block" style="font-size: 10px; font-weight: 600;">${txCount} Transaksi</span>
-              ${isSystemDues ? '<span style="color: #0d9488; font-weight: 600; margin-left: 6px;">(Kategori Utama Iuran)</span>' : ''}
+              ${isSystemDues ? '<span style="color: #0d9488; font-weight: 600;">(Kategori Utama Iuran)</span>' : ''}
             </div>
           </div>
         </div>
-        <div style="display: flex; gap: 6px; align-items: center;">
+        <div class="cat-item-actions">
           <button type="button" class="btn-icon-action" title="Ubah Nama Kategori" onclick="App.editCategory('${tab}', '${escapedCat}')">
             <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
           </button>
@@ -4821,18 +4813,18 @@ const App = {
       const asal = col.blokAsal || (resident ? `${resident.blok} No. ${resident.nomorRumah || '-'}` : '-');
 
       const item = document.createElement('div');
-      item.style.cssText = "display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; gap: 10px; flex-wrap: wrap;";
+      item.className = 'petugas-card-item';
       item.innerHTML = `
-        <div>
-          <div style="font-weight: 800; font-size: 14px; color: #1e293b; display: flex; align-items: center; gap: 6px;">
+        <div class="petugas-card-info">
+          <div style="font-weight: 800; font-size: 14px; color: #1e293b; display: flex; align-items: center; flex-wrap: wrap; gap: 6px;">
             <span>${col.nama}</span>
             <span class="badge-block">${col.blokTugas}</span>
           </div>
-          <div style="font-size: 11.5px; color: #64748b; margin-top: 3px;">
+          <div style="font-size: 11.5px; color: #64748b; margin-top: 4px; line-height: 1.45; word-break: break-word;">
             Warga Asal: <strong>${asal}</strong> • User: <strong style="color: #0d9488;">${col.username}</strong> • Pass: <strong>${col.password}</strong> • WA: ${col.phone}
           </div>
         </div>
-        <div style="display: flex; gap: 6px;">
+        <div class="petugas-card-actions">
           <button type="button" class="btn-icon-action" title="Salin Info Login WA" onclick="App.copyPetugasCredential('${col.id}')" style="color: #0284c7;">
             <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           </button>

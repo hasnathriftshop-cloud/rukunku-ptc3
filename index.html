@@ -22,7 +22,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   
   <!-- Custom Modern Stylesheet -->
-  <link rel="stylesheet" href="css/style.css?v=20261201_02">
+  <link rel="stylesheet" href="css/style.css?v=20261201_03">
 </head>
 <body>
 
@@ -2113,9 +2113,9 @@
               </select>
             </div>
             <div class="form-group">
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 8px;">
                 <label class="form-label" style="margin-bottom: 0;">Kategori *</label>
-                <button type="button" class="btn-outline-pill pengurus-only" style="padding: 2px 8px; font-size: 11px;" onclick="App.openKelolaKategoriModal()">+ Kelola Kategori</button>
+                <button type="button" class="btn-outline-pill btn-inline-manage pengurus-only" onclick="App.openKelolaKategoriModal()">+ Kelola Kategori</button>
               </div>
               <select id="txKategori" class="form-control">
                 <!-- Dynamically populated by App.renderTxCategoryOptions() -->
@@ -2385,7 +2385,7 @@
         </p>
 
         <!-- Form Tambah Blok -->
-        <div style="display: flex; gap: 8px; margin-bottom: 16px;">
+        <div class="modal-inline-add-row" style="margin-bottom: 16px;">
           <input type="text" id="newBlockInput" class="form-control" placeholder="Contoh: Blok Melati / Gang 3">
           <button type="button" class="btn-teal-pill" style="white-space: nowrap;" onclick="App.addBlock()">
             + Tambah
@@ -2432,8 +2432,8 @@
         <!-- Form Tambah Kategori -->
         <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px 14px; margin-bottom: 16px;">
           <label class="form-label" style="font-size: 12px; font-weight: 700; margin-bottom: 6px; display: block;" id="labelAddCategory">Tambah Kategori Kas Masuk Baru:</label>
-          <div style="display: flex; gap: 8px;">
-            <input type="text" id="newCategoryInput" class="form-control" placeholder="Contoh: Bantuan Posyandu / Parkir Warga" onkeydown="if(event.key === 'Enter'){ event.preventDefault(); App.addCategory(); }">
+          <div class="modal-inline-add-row">
+            <input type="text" id="newCategoryInput" class="form-control" placeholder="Contoh: Donasi Ramadhan / Parkir" onkeydown="if(event.key === 'Enter'){ event.preventDefault(); App.addCategory(); }">
             <button type="button" class="btn-teal-pill" style="white-space: nowrap; padding: 8px 16px;" onclick="App.addCategory()">
               + Tambah
             </button>
@@ -2795,13 +2795,13 @@
           <p style="font-size: 12.5px; color: #64748b; margin: 0;">
             Kelola akun petugas penagih iuran untuk masing-masing blok di lingkungan RT.
           </p>
-          <button type="button" class="btn-teal-pill" style="font-size: 12px; padding: 6px 14px;" onclick="App.openAddPetugasForm()">
+          <button type="button" class="btn-teal-pill petugas-add-btn" onclick="App.openAddPetugasForm()">
             + Tambah Petugas Blok Baru
           </button>
         </div>
 
         <!-- Form Tambah / Edit Petugas (Hidden by default) -->
-        <div id="formPetugasWrapper" style="display: none; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px; padding: 16px; margin-bottom: 16px;">
+        <div id="formPetugasWrapper" class="petugas-form-card" style="display: none; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px; padding: 16px; margin-bottom: 16px;">
           <h4 id="formPetugasTitle" style="font-size: 14px; font-weight: 800; color: #0f766e; margin: 0 0 12px 0;">Tambah Petugas Blok Baru</h4>
           <form id="formPetugasBlok" onsubmit="App.savePetugasSubmit(event)">
             <input type="hidden" id="petugasFormId">
@@ -2844,9 +2844,9 @@
               <input type="text" id="petugasPassword" class="form-control" placeholder="Password akun petugas" required value="123">
             </div>
 
-            <div style="display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px;">
-              <button type="button" class="btn-outline-pill" style="font-size: 12px; padding: 6px 14px;" onclick="document.getElementById('formPetugasWrapper').style.display = 'none'">Batal</button>
-              <button type="submit" class="btn-teal-pill" style="font-size: 12px; padding: 6px 16px;">Simpan Petugas</button>
+            <div class="petugas-form-actions">
+              <button type="button" class="btn-outline-pill" onclick="document.getElementById('formPetugasWrapper').style.display = 'none'">Batal</button>
+              <button type="submit" class="btn-teal-pill">Simpan Petugas</button>
             </div>
           </form>
         </div>
@@ -3331,11 +3331,11 @@
   <!-- Supabase Official JS SDK via CDN -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <!-- Scripts with cache-busting -->
-  <script src="js/data.js?v=20261201_02"></script>
-  <script src="js/supabase-sync.js?v=20261201_02"></script>
-  <script src="js/cloud-sync.js?v=20261201_02"></script>
-  <script src="js/report-pdf.js?v=20261201_02"></script>
-  <script src="js/app.js?v=20261201_02"></script>
+  <script src="js/data.js?v=20261201_03"></script>
+  <script src="js/supabase-sync.js?v=20261201_03"></script>
+  <script src="js/cloud-sync.js?v=20261201_03"></script>
+  <script src="js/report-pdf.js?v=20261201_03"></script>
+  <script src="js/app.js?v=20261201_03"></script>
 
   <script>
     // Set default date picker values to today (bulletproof ready check)
