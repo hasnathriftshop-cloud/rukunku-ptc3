@@ -4362,6 +4362,15 @@ textarea.form-control {
     padding: 10px 12px;
     font-size: 13px;
   }
+
+  body.role-warga .user-name {
+    max-width: 210px;
+  }
+}
+
+body.role-warga #cloudSyncPill,
+body.role-warga #headerNotifBellBtn {
+  display: none !important;
 }
 
 

@@ -689,6 +689,14 @@ const App = {
     const isMasjid = AppState.currentRole === 'admin_masjid';
     const isPengurus = AppState.currentRole === 'pengurus';
     const isPetugas = AppState.currentRole === 'petugas';
+    const isWarga = !isMasjid && !isPengurus && !isPetugas;
+    document.body.classList.toggle('role-warga', isWarga);
+
+    const cloudSyncPill = document.getElementById('cloudSyncPill');
+    if (cloudSyncPill) cloudSyncPill.style.display = isWarga ? 'none' : '';
+    const headerNotifBellBtn = document.getElementById('headerNotifBellBtn');
+    if (headerNotifBellBtn) headerNotifBellBtn.style.display = isWarga ? 'none' : '';
+
     const rolePillText = document.getElementById('rolePillText');
     const userNameDisplay = document.getElementById('userNameDisplay');
     const userRoleDisplay = document.getElementById('userRoleDisplay');
