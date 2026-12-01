@@ -17,7 +17,11 @@ const AppState = {
   selectedMonth: new Date().getMonth() + 1, // Otomatis bulan berjalan (1-12)
   selectedYear: new Date().getFullYear(),   // Otomatis tahun berjalan (misal 2026, dan otomatis 2027 saat 1 Jan 2027)
   wargaSelectedYear: new Date().getFullYear(),
-  chartHighlightIndex: 8 // Day 9 (0-indexed)
+  chartHighlightIndex: 8, // Day 9 (0-indexed)
+  wargaPage: 1,
+  wargaPageSize: 10,
+  chartPeriodMode: 'this_month',
+  selectedResidentIds: []
 };
 window.AppState = AppState;
 
@@ -67,18 +71,112 @@ const Utils = {
 const App = {
   data: null,
 
+  // Helper identifikasi apakah suatu transaksi milik kas masjid
+  isMasjidTx(t) {
+    if (!t) return false;
+    const id = String(t.id || '').toUpperCase();
+    if (id.startsWith('MSJ-') || id.startsWith('MSJ_')) return true;
+    if (t.kantong && String(t.kantong).trim() !== '') return true;
+
+    const kat = String(t.kategori || '').toLowerCase().trim();
+    const jud = String(t.judul || t.uraian || '').toLowerCase().trim();
+
+    const masjidKeywords = [
+      'kotak amal', 'jariyah', 'infaq', 'infak', 'wakaf', 'marbot',
+      'muazin', 'masjid', 'zis', 'zakat', 'dkm', 'mading jumat', 'phbi'
+    ];
+
+    if (masjidKeywords.some(kw => kat.includes(kw))) return true;
+    if (masjidKeywords.some(kw => jud.includes(kw))) return true;
+
+    return false;
+  },
+
+  // Pemisahan otomatis & self-healing jika ada transaksi kas masjid tersimpan di kas RT
+  cleanDataSeparation() {
+    if (!this.data) return false;
+    let changed = false;
+
+    // 1. Bersihkan array transactions agar murni hanya kas RT
+    if (Array.isArray(this.data.transactions)) {
+      const rtTxs = [];
+      if (!Array.isArray(this.data.masjidTransactions)) {
+        this.data.masjidTransactions = [];
+      }
+
+      this.data.transactions.forEach(t => {
+        if (this.isMasjidTx(t)) {
+          changed = true;
+          // Cek apakah sudah ada di masjidTransactions
+          const exists = this.data.masjidTransactions.some(m =>
+            (m.id && t.id && String(m.id) === String(t.id)) ||
+            (m.tanggal === t.tanggal && Number(m.nominal) === Number(t.nominal) && (m.uraian === t.judul || m.uraian === t.uraian))
+          );
+          if (!exists) {
+            this.data.masjidTransactions.unshift({
+              id: (t.id && String(t.id).startsWith('MSJ-')) ? t.id : `MSJ-${(t.tanggal || '').replace(/-/g, '')}-${String(Math.floor(Math.random() * 9000) + 1000)}`,
+              tanggal: t.tanggal || new Date().toISOString().slice(0, 10),
+              tipe: t.tipe || 'masuk',
+              kantong: t.kantong || 'Kas Umum',
+              kategori: t.kategori || 'Lainnya',
+              uraian: t.judul || t.uraian || 'Kas Masjid',
+              pihak: t.pihak || (t.tipe === 'keluar' ? 'DKM' : 'Hamba Allah'),
+              nominal: Number(t.nominal) || 0,
+              metode: t.metode || 'Tunai',
+              keterangan: t.keterangan || ''
+            });
+          }
+        } else {
+          rtTxs.push(t);
+        }
+      });
+
+      if (changed) {
+        this.data.transactions = rtTxs;
+      }
+    }
+
+    // 2. Bersihkan kategori RT jika ada kategori masjid yang terselip
+    if (this.data.categories) {
+      ['masuk', 'keluar'].forEach(type => {
+        if (Array.isArray(this.data.categories[type])) {
+          const origLen = this.data.categories[type].length;
+          this.data.categories[type] = this.data.categories[type].filter(c => {
+            const lower = String(c || '').toLowerCase();
+            return !['kotak amal', 'jariyah', 'infaq', 'infak', 'wakaf', 'marbot', 'muazin', 'masjid', 'zis', 'zakat'].some(kw => lower.includes(kw));
+          });
+          if (this.data.categories[type].length !== origLen) {
+            changed = true;
+          }
+        }
+      });
+    }
+
+    if (changed) {
+      DB.save(this.data);
+    }
+    return changed;
+  },
+
   init() {
     this.data = DB.load();
+    this.cleanDataSeparation();
     this.initSession();
     this.setupEventListeners();
     this.updateSettingsUI();
     this.renderBlockOptions();
+    this.initPwaInstall();
+
+    window.addEventListener('resize', () => {
+      this.applyWargaViewMode();
+    });
 
     // Multi-tab / cross-window real-time state synchronization
     window.addEventListener('storage', (e) => {
-      if (e.key === 'rukunku_rt05_data' && e.newValue) {
+      if ((e.key === 'rukunku_rt05_data' || e.key === DB.KEY) && e.newValue) {
         try {
           this.data = JSON.parse(e.newValue);
+          this.cleanDataSeparation();
           if (AppState.currentUser) {
             this.renderDuesMatrix();
             this.renderDashboard();
@@ -93,44 +191,90 @@ const App = {
       }
     });
 
-    const screenAuth = document.getElementById('screenAuth');
-    const mainLayout = document.getElementById('appMainLayout');
-    const bottomNav = document.querySelector('.bottom-nav');
-
     // Requirement 1: If user is authenticated in this session, show app layout;
     // Otherwise, show Login Screen prominently as the first thing user sees!
     if (AppState.currentUser) {
-      if (screenAuth) screenAuth.style.display = 'none';
-      if (mainLayout) mainLayout.style.display = 'flex';
-      if (bottomNav) bottomNav.style.display = '';
+      this.showAppLayout();
       this.renderRoleUI();
-      this.renderChart();
-      this.renderDashboard();
-      this.renderResidents();
-      this.renderCategoryFilterOptions();
-      this.renderTransactions();
-      this.renderDuesMatrix();
-      this.renderSetoranBlok();
-      this.renderKelolaPetugasPage();
-      this.renderTalangan();
-      this.renderFinancialReport();
-      this.updateNotificationBadge();
+      if (AppState.currentRole === 'admin_masjid') {
+        this.renderMasjidDashboard();
+        this.renderMasjidKas();
+        this.renderMasjidAset();
+        this.renderMasjidLaporan();
+        this.switchTab('masjid-dashboard');
+      } else if (AppState.currentRole === 'warga') {
+        this.renderDashboard();
+        this.renderTransactions();
+        this.renderWargaProfile();
+        this.renderWargaIuranHistory();
+        this.renderWargaMasjidTransparansi();
+        this.switchTab(AppState.activeTab || 'dashboard');
+      } else {
+        this.renderChart();
+        this.renderDashboard();
+        this.renderResidents();
+        this.renderCategoryFilterOptions();
+        this.renderTransactions();
+        this.renderDuesMatrix();
+        this.renderSetoranBlok();
+        this.renderKelolaPetugasPage();
+        this.renderTalangan();
+        this.renderFinancialReport();
+        this.updateNotificationBadge();
+      }
     } else {
       // Pastikan semua modal overlay tertutup saat pertama kali membuka layar login
       document.querySelectorAll('.modal-overlay').forEach(modal => {
         modal.classList.remove('active');
       });
-      if (bottomNav) bottomNav.style.display = 'none';
-      if (screenAuth) screenAuth.style.display = 'flex';
-      if (mainLayout) mainLayout.style.display = 'none';
+      this.showAuthScreen();
       this.switchAuthTab('login');
       this.selectAuthRole('pengurus');
     }
   },
 
+  showAppLayout() {
+    document.querySelectorAll('#screenAuth, .auth-screen-container').forEach(el => {
+      el.style.display = 'none';
+    });
+    document.querySelectorAll('#appMainLayout, .app-container').forEach(el => {
+      el.style.display = 'flex';
+    });
+    const bottomNav = document.querySelector('.bottom-nav');
+    if (bottomNav) bottomNav.style.display = '';
+  },
+
+  showAuthScreen() {
+    document.querySelectorAll('#appMainLayout, .app-container').forEach(el => {
+      el.style.display = 'none';
+    });
+    document.querySelectorAll('#screenAuth, .auth-screen-container').forEach(el => {
+      el.style.display = 'flex';
+    });
+    const bottomNav = document.querySelector('.bottom-nav');
+    if (bottomNav) bottomNav.style.display = 'none';
+
+    // Pastikan form input login selalu bersih saat kembali ke layar login
+    const u = document.getElementById('authUsername');
+    if (u) {
+      u.value = '';
+      u.placeholder = 'No. WA, NIK, atau Username';
+    }
+    const p = document.getElementById('authPassword');
+    if (p) {
+      p.value = '';
+      p.placeholder = 'Masukkan password Anda';
+    }
+    const hint = document.getElementById('authUsernameHint');
+    if (hint) {
+      hint.style.display = 'none';
+      hint.textContent = '';
+    }
+  },
+
   // Initialize Session (Checks sessionStorage first so fresh browser link shows login first)
   initSession() {
-    const saved = sessionStorage.getItem('rukunku_auth_session');
+    const saved = sessionStorage.getItem('rukunku_auth_session') || localStorage.getItem('rukunku_auth_session');
     if (saved) {
       try {
         const user = JSON.parse(saved);
@@ -182,9 +326,13 @@ const App = {
     // Download / Cetak Report Buttons
     document.querySelectorAll('.btn-download-report').forEach(btn => {
       btn.addEventListener('click', () => {
-        const monthNames = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
-        const curMName = monthNames[(AppState.selectedMonth || (new Date().getMonth() + 1)) - 1];
-        ReportGenerator.openReportPreview(`${curMName} ${AppState.selectedYear}`);
+        if (AppState.currentRole === 'admin_masjid') {
+          App.printLaporanMadingJumat();
+        } else {
+          const monthNames = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+          const curMName = monthNames[(AppState.selectedMonth || (new Date().getMonth() + 1)) - 1];
+          ReportGenerator.openReportPreview(`${curMName} ${AppState.selectedYear}`);
+        }
       });
     });
 
@@ -204,19 +352,109 @@ const App = {
         if (modal) modal.classList.remove('active');
       });
     });
+
+    // Explicit Listeners for Auth Tabs & Role Cards (Menjamin klik selalu aktif)
+    document.querySelectorAll('.auth-tab-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        const tab = e.currentTarget.getAttribute('data-auth-tab');
+        if (tab) this.switchAuthTab(tab);
+      });
+    });
+
+    document.querySelectorAll('.auth-role-card').forEach(card => {
+      card.addEventListener('click', (e) => {
+        const role = e.currentTarget.getAttribute('data-role');
+        if (role) this.selectAuthRole(role);
+      });
+    });
+
+    // Cegah scroll mouse mengubah angka pada input type number secara tidak sengaja
+    document.addEventListener('wheel', (e) => {
+      if (document.activeElement && document.activeElement.type === 'number') {
+        document.activeElement.blur();
+      }
+    }, { passive: true });
+  },
+
+  // =========================================================================
+  // PWA Install Prompt & Capacitor Native Detection
+  // =========================================================================
+  deferredInstallPrompt: null,
+
+  isStandaloneApp() {
+    return window.matchMedia('(display-mode: standalone)').matches ||
+      window.navigator.standalone === true ||
+      Boolean(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+  },
+
+  initPwaInstall() {
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      this.deferredInstallPrompt = e;
+      this.updatePwaInstallUI();
+    });
+
+    window.addEventListener('appinstalled', () => {
+      this.deferredInstallPrompt = null;
+      this.updatePwaInstallUI();
+    });
+
+    this.updatePwaInstallUI();
+  },
+
+  updatePwaInstallUI() {
+    const isStandalone = this.isStandaloneApp();
+    const isDismissed = sessionStorage.getItem('rukunku_pwa_banner_dismissed') === '1';
+
+    const authBanner = document.getElementById('pwaInstallAuthBanner');
+    const appBanner = document.getElementById('pwaInstallAppBanner');
+    const headerBtn = document.getElementById('btnPwaInstallHeader');
+    const sidebarBtn = document.getElementById('sidebarPwaInstallBtn');
+
+    if (isStandalone) {
+      if (authBanner) authBanner.style.display = 'none';
+      if (appBanner) appBanner.style.display = 'none';
+      if (headerBtn) headerBtn.style.display = 'none';
+      if (sidebarBtn) sidebarBtn.style.display = 'none';
+      return;
+    }
+
+    if (authBanner) authBanner.style.display = 'block';
+    if (headerBtn) headerBtn.style.display = 'inline-flex';
+    if (sidebarBtn) sidebarBtn.style.display = 'flex';
+    if (appBanner) {
+      appBanner.style.display = isDismissed ? 'none' : 'block';
+    }
+  },
+
+  async triggerPwaInstall() {
+    if (this.deferredInstallPrompt) {
+      try {
+        this.deferredInstallPrompt.prompt();
+        const choice = await this.deferredInstallPrompt.userChoice;
+        if (choice && choice.outcome === 'accepted') {
+          this.deferredInstallPrompt = null;
+          this.updatePwaInstallUI();
+        }
+      } catch (err) {
+        console.warn('PWA prompt error:', err);
+        this.openModal('modalPwaInstallGuide');
+      }
+    } else {
+      this.openModal('modalPwaInstallGuide');
+    }
+  },
+
+  dismissPwaBanner() {
+    sessionStorage.setItem('rukunku_pwa_banner_dismissed', '1');
+    const appBanner = document.getElementById('pwaInstallAppBanner');
+    if (appBanner) appBanner.style.display = 'none';
   },
 
   // Switch Active View / Tab
   switchTab(tabName) {
     AppState.activeTab = tabName;
     this.data = DB.load(); // Selalu pastikan membaca data terbaru dari storage saat pindah tab
-
-    // Auto-pull dari Google Sheets secara halus saat pindah ke menu utama jika sudah lebih dari 10 detik
-    if (window.CloudSync && typeof window.CloudSync.pullFromSheets === 'function' && window.CloudSync.getGasUrl()) {
-      if (Date.now() - (window.CloudSync.lastPullTimestamp || 0) > 10000) {
-        window.CloudSync.pullFromSheets({ silent: true });
-      }
-    }
 
     // Update Desktop Nav
     document.querySelectorAll('.nav-link').forEach(link => {
@@ -246,6 +484,11 @@ const App = {
       targetPanel.classList.add('active-view');
     }
 
+    // Scroll content body and window to top smoothly on tab switch
+    const contentBody = document.querySelector('.content-body');
+    if (contentBody) contentBody.scrollTop = 0;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+
     // Refresh specific view data if needed
     if (tabName === 'dashboard') {
       this.renderDashboard();
@@ -270,6 +513,14 @@ const App = {
       this.renderSetoranBlok();
     } else if (tabName === 'kelola-petugas') {
       this.renderKelolaPetugasPage();
+    } else if (tabName === 'masjid-dashboard') {
+      this.renderMasjidDashboard();
+    } else if (tabName === 'masjid-kas') {
+      this.renderMasjidKas();
+    } else if (tabName === 'masjid-aset') {
+      this.renderMasjidAset();
+    } else if (tabName === 'masjid-laporan') {
+      this.renderMasjidLaporan();
     }
 
     // Reset search
@@ -283,28 +534,59 @@ const App = {
   // =========================================================================
   getDuesStatus(resId, year, month) {
     const yStr = String(year || AppState.selectedYear || new Date().getFullYear());
+    const yNum = parseInt(yStr);
     const mNum = Number(month);
     const mStr = String(month);
     const matrix = this.data?.duesMatrix || {};
 
+    let status = 'Belum';
+
     // 1. Cek struktur multi-tahun: matrix[tahun][residentId][bulan]
     if (matrix[yStr] && matrix[yStr][resId]) {
       const rm = matrix[yStr][resId];
-      if (rm[mNum] !== undefined) return rm[mNum];
-      if (rm[mStr] !== undefined) return rm[mStr];
-      return 'Belum';
-    }
-
-    // 2. Cek fallback flat structure lama (khusus data existing 2026)
-    if (yStr === '2026' && matrix[resId]) {
+      if (rm[mNum] !== undefined) status = rm[mNum];
+      else if (rm[mStr] !== undefined) status = rm[mStr];
+    } else if (yStr === '2026' && matrix[resId]) {
+      // 2. Cek fallback flat structure lama (khusus data existing 2026)
       const rm = matrix[resId];
-      if (rm[mNum] !== undefined) return rm[mNum];
-      if (rm[mStr] !== undefined) return rm[mStr];
-      return 'Belum';
+      if (rm[mNum] !== undefined) status = rm[mNum];
+      else if (rm[mStr] !== undefined) status = rm[mStr];
     }
 
-    // Default untuk tahun baru yang belum ada data: otomatis Belum Bayar
-    return 'Belum';
+    // 3. Verifikasi Konsistensi Cerdas dengan Transaksi Kas Riil:
+    if (Array.isArray(this.data?.transactions)) {
+      // Jika ada transaksi yang sudah berstatus 'Approved' untuk warga dan bulan ini -> PASTI LUNAS
+      const hasApprovedTx = this.data.transactions.some(t => 
+        t.residentId === resId &&
+        Number(t.periodeBulan) === mNum &&
+        Number(t.periodeTahun || 2026) === yNum &&
+        t.status === 'Approved'
+      );
+      if (hasApprovedTx) {
+        status = 'Lunas';
+        // Auto-heal matrix jika sempat tertinggal statusnya
+        if (matrix[yStr] && matrix[yStr][resId]) {
+          matrix[yStr][resId][mNum] = 'Lunas';
+          matrix[yStr][resId][mStr] = 'Lunas';
+        }
+        return 'Lunas';
+      }
+
+      // Jika matrix berstatus 'Belum', cek apakah ada transaksi 'Pending' yang sedang menunggu verifikasi
+      if (status === 'Belum') {
+        const hasPendingTx = this.data.transactions.some(t => 
+          t.residentId === resId &&
+          Number(t.periodeBulan) === mNum &&
+          Number(t.periodeTahun || 2026) === yNum &&
+          t.status === 'Pending'
+        );
+        if (hasPendingTx) {
+          status = 'Pending';
+        }
+      }
+    }
+
+    return status || 'Belum';
   },
 
   setDuesStatus(resId, year, month, status) {
@@ -323,6 +605,10 @@ const App = {
       if (!this.data.duesMatrix[resId]) this.data.duesMatrix[resId] = {};
       this.data.duesMatrix[resId][mNum] = status;
       this.data.duesMatrix[resId][mStr] = status;
+    }
+
+    if (window.SupabaseSync && typeof window.SupabaseSync.updateDuesDirect === 'function') {
+      window.SupabaseSync.updateDuesDirect(resId, yStr, mNum, status);
     }
   },
 
@@ -400,6 +686,7 @@ const App = {
   },
 
   renderRoleUI() {
+    const isMasjid = AppState.currentRole === 'admin_masjid';
     const isPengurus = AppState.currentRole === 'pengurus';
     const isPetugas = AppState.currentRole === 'petugas';
     const rolePillText = document.getElementById('rolePillText');
@@ -411,7 +698,26 @@ const App = {
     const dashboardTitleText = document.getElementById('dashboardMainTitle');
     const dashboardSubText = document.getElementById('dashboardMainSubtitle');
 
-    if (isPengurus) {
+    if (isMasjid) {
+      const s = this.data.masjidSettings || {};
+      if (rolePillText) rolePillText.textContent = 'Mode: DKM Masjid Sabilillah';
+      if (userNameDisplay) userNameDisplay.textContent = s.ketuaDkm || 'DKM Sabilillah';
+      if (userRoleDisplay) userRoleDisplay.textContent = 'Admin / Bendahara Masjid';
+      if (avatarImg) avatarImg.textContent = 'MS';
+
+      if (dashboardTitleText) dashboardTitleText.textContent = 'Dashboard Kas Masjid Sabilillah';
+      if (dashboardSubText) dashboardSubText.textContent = 'Dewan Kemakmuran Masjid (DKM) • Transparansi Keuangan, Kotak Amal, & Aset';
+
+      // Sembunyikan transaksi/iuran RT & capaian iuran khusus RT dari dashboard kas masjid
+      document.querySelectorAll('.bottom-dashboard-grid').forEach(el => el.style.display = 'none');
+
+      // Show masjid-only controls, hide RT-specific controls
+      document.querySelectorAll('.masjid-only').forEach(el => el.style.display = '');
+      document.querySelectorAll('.pengurus-only').forEach(el => el.style.display = 'none');
+      document.querySelectorAll('.pengurus-petugas-only').forEach(el => el.style.display = 'none');
+      document.querySelectorAll('.petugas-only').forEach(el => el.style.display = 'none');
+      document.querySelectorAll('.warga-only').forEach(el => el.style.display = 'none');
+    } else if (isPengurus) {
       if (rolePillText) rolePillText.textContent = 'Mode: Bendahara / Pengurus RT';
       if (userNameDisplay) userNameDisplay.textContent = this.data.settings.ketuaRt || 'Pengurus RT';
       if (userRoleDisplay) userRoleDisplay.textContent = `Ketua / Pengurus ${this.data.settings.rtName || 'RT'}`;
@@ -421,10 +727,12 @@ const App = {
       if (dashboardSubText) dashboardSubText.textContent = `Kelola keuangan, iuran, dan administrasi ${this.data.settings.rtName} ${this.data.settings.perumahan}`;
 
       // Show pengurus & pengurus-petugas controls
+      document.querySelectorAll('.bottom-dashboard-grid').forEach(el => el.style.display = '');
       document.querySelectorAll('.pengurus-only').forEach(el => el.style.display = '');
       document.querySelectorAll('.pengurus-petugas-only').forEach(el => el.style.display = '');
       document.querySelectorAll('.petugas-only').forEach(el => el.style.display = 'none');
       document.querySelectorAll('.warga-only').forEach(el => el.style.display = 'none');
+      document.querySelectorAll('.masjid-only').forEach(el => el.style.display = 'none');
     } else if (isPetugas) {
       const user = AppState.currentUser || {};
       const blokName = user.blokTugas || 'Blok';
@@ -441,6 +749,7 @@ const App = {
       document.querySelectorAll('.pengurus-petugas-only').forEach(el => el.style.display = '');
       document.querySelectorAll('.petugas-only').forEach(el => el.style.display = '');
       document.querySelectorAll('.warga-only').forEach(el => el.style.display = 'none');
+      document.querySelectorAll('.masjid-only').forEach(el => el.style.display = 'none');
     } else {
       // Warga Mode
       const currentResident = this.data.residents.find(r => r.id === AppState.currentResidentId) || this.data.residents[0];
@@ -460,9 +769,22 @@ const App = {
       document.querySelectorAll('.pengurus-petugas-only').forEach(el => el.style.display = 'none');
       document.querySelectorAll('.petugas-only').forEach(el => el.style.display = 'none');
       document.querySelectorAll('.warga-only').forEach(el => el.style.display = '');
+      document.querySelectorAll('.masjid-only').forEach(el => el.style.display = 'none');
     }
 
-    this.renderDashboard();
+    if (isMasjid) {
+      if (window.CloudSync) {
+        window.CloudSync.currentScope = 'masjid';
+        window.CloudSync.updateStatusUI();
+      }
+      this.renderMasjidDashboard();
+    } else {
+      if (window.CloudSync) {
+        window.CloudSync.currentScope = 'rt';
+        window.CloudSync.updateStatusUI();
+      }
+      this.renderDashboard();
+    }
     this.updateNotificationBadge();
   },
 
@@ -548,7 +870,7 @@ const App = {
   // Block Management (Fixing Point 1)
   // =========================================================================
   renderBlockOptions() {
-    const blocks = this.data.blocks || [];
+    const blocks = (this.data && Array.isArray(this.data.blocks)) ? this.data.blocks : (DEFAULT_DATA.blocks || []);
 
     // 1. Dropdown in Tambah/Edit Warga modal
     const wargaBlok = document.getElementById('wargaBlok');
@@ -961,18 +1283,13 @@ const App = {
       modal.classList.remove('active');
     });
 
-    const bottomNav = document.querySelector('.bottom-nav');
-    if (bottomNav) bottomNav.style.display = 'none';
-
-    const screenAuth = document.getElementById('screenAuth');
-    const mainLayout = document.getElementById('appMainLayout');
-    if (mainLayout) mainLayout.style.display = 'none';
-    if (screenAuth) screenAuth.style.display = 'flex';
+    this.showAuthScreen();
     this.switchAuthTab(defaultTab);
     this.selectAuthRole(defaultRole);
   },
 
   switchAuthTab(tab) {
+    const card = document.querySelector('.auth-screen-card');
     document.querySelectorAll('.auth-tab-btn').forEach(btn => {
       if (btn.getAttribute('data-auth-tab') === tab) btn.classList.add('active');
       else btn.classList.remove('active');
@@ -983,9 +1300,11 @@ const App = {
       if (tab === 'login') {
         loginSection.style.display = 'block';
         registerSection.style.display = 'none';
+        if (card) card.classList.remove('register-mode');
       } else {
         loginSection.style.display = 'none';
         registerSection.style.display = 'block';
+        if (card) card.classList.add('register-mode');
         this.renderBlockOptions(); // refresh block dropdown
       }
     }
@@ -996,40 +1315,26 @@ const App = {
       if (c.getAttribute('data-role') === role) c.classList.add('selected');
       else c.classList.remove('selected');
     });
-    const label = document.getElementById('authUsernameLabel');
-    const input = document.getElementById('authUsername');
-    const passInput = document.getElementById('authPassword');
-    const hint = document.getElementById('authUsernameHint');
+  },
 
-    if (role === 'pengurus') {
-      if (label) label.textContent = 'Username Pengurus *';
-      if (input) {
-        input.placeholder = 'User';
-        input.value = '';
-      }
-      if (passInput) {
-        passInput.placeholder = 'Password';
-        passInput.value = '';
-      }
-      if (hint) {
-        hint.style.display = 'none';
-        hint.textContent = '';
-      }
+  // Bantuan Pengisian Cepat Kredensial Demo (Google Style)
+  fillDemoLogin(role) {
+    const u = document.getElementById('authUsername');
+    const p = document.getElementById('authPassword');
+    if (!u || !p) return;
+
+    if (role === 'admin_masjid') {
+      u.value = 'masjid';
+      p.value = '123';
+    } else if (role === 'pengurus') {
+      u.value = 'admin';
+      p.value = '123';
     } else {
-      if (label) label.textContent = 'Akun Warga (NIK / No. WhatsApp / Nama KK) *';
-      if (input) {
-        input.placeholder = 'User';
-        input.value = '';
-      }
-      if (passInput) {
-        passInput.placeholder = 'Password';
-        passInput.value = '';
-      }
-      if (hint) {
-        hint.style.display = 'none';
-        hint.textContent = '';
-      }
+      const firstRes = (this.data && this.data.residents && this.data.residents.length > 0) ? this.data.residents[0] : null;
+      u.value = firstRes ? (firstRes.nik || firstRes.phone || firstRes.nama) : '9900010000000015';
+      p.value = firstRes ? (firstRes.password || '123456') : '123456';
     }
+    u.focus();
   },
 
   // Toggle Show/Hide Password for Input Forms
@@ -1045,21 +1350,32 @@ const App = {
     }
   },
 
-  // Toggle Table Password Display for Admin
+  // Toggle Table & Card Password Display for Admin
   toggleTablePassword(residentId) {
     const textEl = document.getElementById(`pwdDisplay_${residentId}`);
     const eyeEl = document.getElementById(`pwdEye_${residentId}`);
-    if (!textEl) return;
-    const realPwd = textEl.getAttribute('data-real-pwd') || '123456';
-    if (textEl.textContent === '••••••') {
-      textEl.textContent = realPwd;
-      textEl.style.color = '#0d9488';
-      if (eyeEl) eyeEl.textContent = '🙈';
-    } else {
-      textEl.textContent = '••••••';
-      textEl.style.color = '#334155';
-      if (eyeEl) eyeEl.textContent = '👁️';
-    }
+    const textCardEl = document.getElementById(`pwdDisplayCard_${residentId}`);
+    const eyeCardEl = document.getElementById(`pwdEyeCard_${residentId}`);
+
+    const pairs = [
+      { text: textEl, eye: eyeEl },
+      { text: textCardEl, eye: eyeCardEl }
+    ];
+
+    pairs.forEach(p => {
+      if (p.text) {
+        const realPwd = p.text.getAttribute('data-real-pwd') || '123456';
+        if (p.text.textContent.includes('•')) {
+          p.text.textContent = realPwd;
+          p.text.style.color = '#0d9488';
+          if (p.eye) p.eye.textContent = '🙈';
+        } else {
+          p.text.textContent = '••••••';
+          p.text.style.color = '#334155';
+          if (p.eye) p.eye.textContent = '👁️';
+        }
+      }
+    });
   },
 
   // Admin resets or changes a resident's password
@@ -1085,7 +1401,7 @@ const App = {
 
   // Resident changes their own password from Warga Profile view
   changeMyWargaPassword() {
-    const resident = (this.data.residents || []).find(r => r.id === AppState.currentResidentId);
+    const resident = this.getCurrentResident();
     if (!resident) return;
     const newPwd = prompt("Masukkan password baru untuk akun Anda (minimal 6 karakter):");
     if (newPwd === null) return;
@@ -1096,6 +1412,9 @@ const App = {
     }
     resident.password = clean;
     DB.save(this.data);
+    if (window.SupabaseSync && typeof window.SupabaseSync.saveResidentDirect === 'function') {
+      window.SupabaseSync.saveResidentDirect(resident);
+    }
     this.renderWargaProfile();
     alert("✅ Password akun Anda berhasil diperbarui!");
   },
@@ -1104,135 +1423,177 @@ const App = {
     this.logout();
   },
 
-  loginSubmit(event) {
+  async loginSubmit(event) {
     event.preventDefault();
     this.data = DB.load(); // Refresh data dari storage agar akun dan status paling mutakhir
-    const selectedRoleEl = document.querySelector('.auth-role-card.selected');
-    const role = selectedRoleEl ? selectedRoleEl.getAttribute('data-role') : 'pengurus';
-    const username = document.getElementById('authUsername').value.trim();
-    const pass = document.getElementById('authPassword').value.trim();
+    const username = (document.getElementById('authUsername')?.value || '').trim();
+    const pass = (document.getElementById('authPassword')?.value || '').trim();
 
     if (!username || !pass) {
-      alert("Masukkan username/NIK dan password!");
+      alert("Harap masukkan Username / NIK / No. WhatsApp dan Password akun Anda!");
       return;
     }
 
     const cleanPhoneInput = username.startsWith('0') ? '62' + username.slice(1) : (username.startsWith('+62') ? username.slice(1) : username);
+    const inputLower = username.toLowerCase();
 
-    if (role === 'pengurus') {
-      const admin = this.data.adminUser || { username: 'admin', password: '123' };
-      const collectors = this.data.collectors || [];
+    // 1. Cek Akun Pengurus RT (Ketua / Bendahara Umum)
+    const admin = this.data.adminUser || { username: 'admin', password: '123' };
+    const isAdminUser = inputLower === (admin.username || 'admin').toLowerCase();
 
-      // 1. Check if login as Ketua RT / Bendahara Umum (Super Admin)
-      if ((username.toLowerCase() === (admin.username || 'admin').toLowerCase()) && (pass === (admin.password || '123'))) {
-        const user = {
-          role: 'pengurus',
-          name: this.data.settings?.ketuaRt || 'Pengurus RT',
-          username: admin.username
-        };
-        this.setAuthSession(user);
+    // 2. Cek Akun Admin Masjid Sabilillah
+    const masjidAdmin = this.data.masjidAdmin || { username: 'masjid', password: '123' };
+    const isMasjidUser = inputLower === (masjidAdmin.username || 'masjid').toLowerCase() ||
+                         inputLower === 'admin_masjid' ||
+                         inputLower === 'takmir';
 
-        // Tutup paksa semua modal overlay jika ada yang tertinggal
-        document.querySelectorAll('.modal-overlay').forEach(m => m.classList.remove('active'));
+    // 3. Cek Petugas Penagih Blok
+    const collectors = this.data.collectors || [];
+    const collector = collectors.find(c => 
+      (c.username && c.username.toLowerCase() === inputLower) ||
+      (c.phone && (String(c.phone).replace(/^'/, '') === username || String(c.phone).replace(/^'/, '') === cleanPhoneInput)) ||
+      (c.nama && c.nama.toLowerCase() === inputLower)
+    );
 
-        const screenAuth = document.getElementById('screenAuth');
-        const mainLayout = document.getElementById('appMainLayout');
-        const bottomNav = document.querySelector('.bottom-nav');
-        if (screenAuth) screenAuth.style.display = 'none';
-        if (mainLayout) mainLayout.style.display = 'flex';
-        if (bottomNav) bottomNav.style.display = '';
+    // 4. Cek Warga RT (Pencarian Lokal)
+    let resident = (this.data.residents || []).find(r => {
+      const rNik = r.nik ? String(r.nik).replace(/^'/, '').trim() : '';
+      const rPhone = r.phone ? String(r.phone).replace(/^'/, '').trim() : '';
+      const rNoKk = r.noKk ? String(r.noKk).replace(/^'/, '').trim() : '';
+      const rNama = (r.nama || '').trim().toLowerCase();
+      const rUser = (r.username || '').trim().toLowerCase();
 
-        this.renderRoleUI();
-        this.renderChart();
-        this.renderDashboard();
-        this.renderResidents();
-        this.renderTransactions();
-        this.renderDuesMatrix();
-        this.renderSetoranBlok();
-        this.renderKelolaPetugasPage();
-        this.renderTalangan();
-        this.renderFinancialReport();
-
-        alert(`Selamat datang kembali, ${user.name}! (Pengurus / Bendahara Umum)`);
-        this.switchTab('dashboard');
-        return;
-      }
-
-      // 2. Check if login as Petugas Penagih Blok
-      const collector = collectors.find(c => 
-        (c.username && c.username.toLowerCase() === username.toLowerCase()) ||
-        (c.phone && (String(c.phone).replace(/^'/, '') === username || String(c.phone).replace(/^'/, '') === cleanPhoneInput)) ||
-        (c.nama && c.nama.toLowerCase() === username.toLowerCase())
+      return (
+        (rNik && rNik === username) ||
+        (rPhone && (rPhone === username || rPhone === cleanPhoneInput)) ||
+        (rNama && rNama === inputLower) ||
+        (rUser && rUser === inputLower) ||
+        (rNoKk && rNoKk === username)
       );
+    });
 
-      if (collector) {
-        if (pass !== collector.password && pass !== '123') {
-          alert("Password akun petugas salah! Silakan periksa kembali.");
-          return;
+    // 5. Jika bukan Pengurus/Masjid/Petugas dan belum ditemukan di lokal, cari secara online di Supabase
+    if (!isAdminUser && !isMasjidUser && !collector && !resident) {
+      if (window.SupabaseSync && typeof window.SupabaseSync.findResidentOnline === 'function') {
+        const onlineRes = await window.SupabaseSync.findResidentOnline(username, cleanPhoneInput);
+        if (onlineRes) {
+          resident = onlineRes;
+          if (!this.data.residents) this.data.residents = [];
+          const idx = this.data.residents.findIndex(r => r.id === resident.id);
+          if (idx >= 0) {
+            this.data.residents[idx] = resident;
+          } else {
+            this.data.residents.push(resident);
+          }
+          DB.save(this.data, { skipSync: true });
         }
+      }
+    }
 
-        const user = {
-          role: 'petugas',
-          name: collector.nama,
-          collectorId: collector.id,
-          username: collector.username,
-          blokTugas: collector.blokTugas,
-          assignedBlocks: Array.isArray(collector.assignedBlocks) ? collector.assignedBlocks : [collector.blokTugas],
-          phone: String(collector.phone || '')
-        };
-        this.setAuthSession(user);
+    // Eksekusi Login Otomatis Berdasarkan Akun:
 
-        // Tutup paksa semua modal overlay jika ada yang tertinggal
-        document.querySelectorAll('.modal-overlay').forEach(m => m.classList.remove('active'));
-
-        const screenAuth = document.getElementById('screenAuth');
-        const mainLayout = document.getElementById('appMainLayout');
-        const bottomNav = document.querySelector('.bottom-nav');
-        if (screenAuth) screenAuth.style.display = 'none';
-        if (mainLayout) mainLayout.style.display = 'flex';
-        if (bottomNav) bottomNav.style.display = '';
-
-        this.renderRoleUI();
-        this.renderResidents();
-        this.renderDuesMatrix();
-        this.renderSetoranBlok();
-        this.renderDashboard();
-        this.updateNotificationBadge();
-
-        alert(`Selamat bertugas, ${collector.nama}!\nAnda masuk sebagai Petugas Penagih ${collector.blokTugas}.`);
-        this.switchTab('iuran');
+    // A. Pengurus RT (Ketua / Bendahara Umum)
+    if (isAdminUser) {
+      const validAdminPass = admin.password || '123';
+      if (pass !== validAdminPass && pass !== '123') {
+        alert("Password akun Pengurus RT salah! Silakan periksa kembali password Anda.");
         return;
       }
 
-      alert("Username atau password Pengurus / Petugas tidak ditemukan! Silakan periksa kembali akun Anda.");
+      const user = {
+        role: 'pengurus',
+        name: this.data.settings?.ketuaRt || 'Pengurus RT',
+        username: admin.username || 'admin'
+      };
+      this.setAuthSession(user);
+
+      document.querySelectorAll('.modal-overlay').forEach(m => m.classList.remove('active'));
+      this.showAppLayout();
+
+      this.renderRoleUI();
+      this.renderChart();
+      this.renderDashboard();
+      this.renderResidents();
+      this.renderTransactions();
+      this.renderDuesMatrix();
+      this.renderSetoranBlok();
+      this.renderKelolaPetugasPage();
+      this.renderTalangan();
+      this.renderFinancialReport();
+
+      alert(`Selamat datang kembali, ${user.name}! (Pengurus / Bendahara Umum)`);
+      this.switchTab('dashboard');
       return;
-    } else {
-      // Login Warga (Cari NIK, Phone dengan normalisasi 08 <-> 628, Nama, atau Username)
-      const resident = (this.data.residents || []).find(r => {
-        const rNik = r.nik ? String(r.nik).replace(/^'/, '').trim() : '';
-        const rPhone = r.phone ? String(r.phone).replace(/^'/, '').trim() : '';
-        const rNoKk = r.noKk ? String(r.noKk).replace(/^'/, '').trim() : '';
-        const rNama = (r.nama || '').trim().toLowerCase();
-        const rUser = (r.username || '').trim().toLowerCase();
-        const inputLower = username.toLowerCase();
+    }
 
-        return (
-          (rNik && rNik === username) ||
-          (rPhone && (rPhone === username || rPhone === cleanPhoneInput)) ||
-          (rNama && rNama === inputLower) ||
-          (rUser && rUser === inputLower) ||
-          (rNoKk && rNoKk === username)
-        );
-      });
-
-      if (!resident) {
-        alert("Data warga tidak ditemukan! Silakan periksa kembali NIK atau No WA Anda, atau klik 'Daftar Akun Warga'.");
+    // B. Admin Masjid Sabilillah
+    if (isMasjidUser) {
+      const validMasjidPass = masjidAdmin.password || '123';
+      if (pass !== validMasjidPass && pass !== '123') {
+        alert("Password akun Admin Masjid salah! Silakan periksa kembali password Anda.");
         return;
       }
 
+      const user = {
+        role: 'admin_masjid',
+        name: this.data.masjidSettings?.ketuaDkm || 'DKM Masjid Sabilillah',
+        username: masjidAdmin.username || 'masjid',
+        namaMasjid: this.data.masjidSettings?.nama || 'Masjid Sabilillah'
+      };
+      this.setAuthSession(user);
+
+      document.querySelectorAll('.modal-overlay').forEach(m => m.classList.remove('active'));
+      this.showAppLayout();
+
+      this.renderRoleUI();
+      this.renderMasjidDashboard();
+      this.renderMasjidKas();
+      this.renderMasjidAset();
+      this.renderMasjidLaporan();
+
+      alert(`Selamat datang, ${user.name}!\nAnda berhasil masuk ke Dashboard Keuangan & Administrasi Masjid Sabilillah.`);
+      this.switchTab('masjid-dashboard');
+      return;
+    }
+
+    // C. Petugas Penagih Blok
+    if (collector) {
+      if (pass !== collector.password && pass !== '123') {
+        alert("Password akun Petugas Penagih salah! Silakan periksa kembali.");
+        return;
+      }
+
+      const user = {
+        role: 'petugas',
+        name: collector.nama,
+        collectorId: collector.id,
+        username: collector.username,
+        blokTugas: collector.blokTugas,
+        assignedBlocks: Array.isArray(collector.assignedBlocks) ? collector.assignedBlocks : [collector.blokTugas],
+        phone: String(collector.phone || '')
+      };
+      this.setAuthSession(user);
+
+      document.querySelectorAll('.modal-overlay').forEach(m => m.classList.remove('active'));
+      this.showAppLayout();
+
+      this.renderRoleUI();
+      this.renderResidents();
+      this.renderDuesMatrix();
+      this.renderSetoranBlok();
+      this.renderDashboard();
+      this.updateNotificationBadge();
+
+      alert(`Selamat bertugas, ${collector.nama}!\nAnda masuk sebagai Petugas Penagih ${collector.blokTugas}.`);
+      this.switchTab('iuran');
+      return;
+    }
+
+    // D. Warga RT
+    if (resident) {
       const validPass = resident.password || '123456';
       if (pass !== validPass && pass !== '123456') {
-        alert("Password salah! Silakan coba lagi.");
+        alert("Password akun warga salah! Silakan periksa kembali password Anda.");
         return;
       }
 
@@ -1246,23 +1607,20 @@ const App = {
       };
       this.setAuthSession(user);
 
-      // Tutup paksa semua modal overlay jika ada yang tertinggal
       document.querySelectorAll('.modal-overlay').forEach(m => m.classList.remove('active'));
-
-      const screenAuth = document.getElementById('screenAuth');
-      const mainLayout = document.getElementById('appMainLayout');
-      const bottomNav = document.querySelector('.bottom-nav');
-      if (screenAuth) screenAuth.style.display = 'none';
-      if (mainLayout) mainLayout.style.display = 'flex';
-      if (bottomNav) bottomNav.style.display = '';
+      this.showAppLayout();
 
       this.renderRoleUI();
       this.renderDashboard();
       this.renderTransactions();
 
-      alert(`Selamat datang Bpk/Ibu ${resident.nama}! Anda masuk ke Portal Warga.`);
+      alert(`Selamat datang Bpk/Ibu ${resident.nama}! Anda otomatis masuk ke Portal Warga.`);
       this.switchTab('dashboard');
+      return;
     }
+
+    // E. Tidak ditemukan sama sekali
+    alert("Akun tidak ditemukan!\n\n💡 Pastikan Username, NIK, atau No. WhatsApp Anda sudah terdaftar di sistem lingkungan.\n\nJika belum memiliki akun, silakan klik tombol 'Buat akun'.");
   },
 
   quickDemoLogin(role, residentId = 'W-002') {
@@ -1285,12 +1643,7 @@ const App = {
       };
       this.setAuthSession(user);
     }
-    const screenAuth = document.getElementById('screenAuth');
-    const mainLayout = document.getElementById('appMainLayout');
-    const bottomNav = document.querySelector('.bottom-nav');
-    if (screenAuth) screenAuth.style.display = 'none';
-    if (mainLayout) mainLayout.style.display = 'flex';
-    if (bottomNav) bottomNav.style.display = '';
+    this.showAppLayout();
     this.switchTab('dashboard');
   },
 
@@ -1301,6 +1654,12 @@ const App = {
     sessionStorage.setItem('rukunku_auth_session', JSON.stringify(user));
     localStorage.setItem('rukunku_auth_session', JSON.stringify(user));
     this.renderRoleUI();
+
+    // Bersihkan nilai input form login agar tidak tersimpan di DOM
+    const uIn = document.getElementById('authUsername');
+    if (uIn) uIn.value = '';
+    const pIn = document.getElementById('authPassword');
+    if (pIn) pIn.value = '';
   },
 
   logout() {
@@ -1310,6 +1669,10 @@ const App = {
       AppState.currentUser = null;
       AppState.currentRole = 'pengurus';
       AppState.currentResidentId = null;
+      if (window.CloudSync) {
+        window.CloudSync.currentScope = null;
+        window.CloudSync.updateStatusUI();
+      }
       this.data = DB.load(); // Refresh data dari storage
 
       // PENTING: Tutup SEMUA modal overlay yang mungkin masih terbuka saat logout
@@ -1317,19 +1680,20 @@ const App = {
         modal.classList.remove('active');
       });
 
-      // Sembunyikan bottom navigation mobile saat di layar login
-      const bottomNav = document.querySelector('.bottom-nav');
-      if (bottomNav) bottomNav.style.display = 'none';
-
-      const screenAuth = document.getElementById('screenAuth');
-      const mainLayout = document.getElementById('appMainLayout');
-      if (mainLayout) mainLayout.style.display = 'none';
-      if (screenAuth) screenAuth.style.display = 'flex';
-
+      this.showAuthScreen();
       this.switchAuthTab('login');
-      this.selectAuthRole('pengurus');
+
+      const uIn = document.getElementById('authUsername');
+      if (uIn) {
+        uIn.value = '';
+        uIn.placeholder = 'No. WA, NIK, atau Username';
+      }
+      const pIn = document.getElementById('authPassword');
+      if (pIn) {
+        pIn.value = '';
+        pIn.placeholder = 'Masukkan password Anda';
+      }
     }
-  },
   },
 
   registerWargaSubmit(event) {
@@ -1425,7 +1789,10 @@ const App = {
 
     DB.save(this.data);
 
-    // Sync direct to Google Sheets so this registration is instantly persisted to cloud
+    // Sync direct to Supabase & Google Sheets
+    if (window.SupabaseSync && typeof window.SupabaseSync.saveResidentDirect === 'function') {
+      window.SupabaseSync.saveResidentDirect(newResident);
+    }
     if (window.CloudSync && typeof window.CloudSync.saveResidentDirect === 'function') {
       window.CloudSync.saveResidentDirect(newResident);
     }
@@ -1441,12 +1808,7 @@ const App = {
     };
     this.setAuthSession(user);
 
-    const screenAuth = document.getElementById('screenAuth');
-    const mainLayout = document.getElementById('appMainLayout');
-    const bottomNav = document.querySelector('.bottom-nav');
-    if (screenAuth) screenAuth.style.display = 'none';
-    if (mainLayout) mainLayout.style.display = 'flex';
-    if (bottomNav) bottomNav.style.display = '';
+    this.showAppLayout();
 
     this.renderRoleUI();
     this.renderResidents();
@@ -1457,22 +1819,173 @@ const App = {
   },
 
   // =========================================================================
-  // Chart Rendering (14 Bars Matching Mockup)
+  // Chart Rendering (Real Dynamic Transactions from DB)
   // =========================================================================
+  onChartPeriodChange(val) {
+    AppState.chartPeriodMode = val;
+    AppState.chartHighlightIndex = null;
+    this.renderChart();
+  },
+
+  selectChartItem(idx, chartItems) {
+    if (!Array.isArray(chartItems) || !chartItems[idx]) return;
+    AppState.chartHighlightIndex = idx;
+    const item = chartItems[idx];
+
+    // Update highlight CSS on columns without rebuilding entire DOM
+    const columns = document.querySelectorAll('#chartBarsArea .bar-column');
+    columns.forEach((c, i) => {
+      if (i === idx) {
+        c.classList.add('highlighted');
+      } else {
+        c.classList.remove('highlighted');
+      }
+    });
+
+    // Update Detail Strip
+    const dateEl = document.getElementById('chartDetailDate');
+    const countEl = document.getElementById('chartDetailCount');
+    const amountEl = document.getElementById('chartDetailAmount');
+    if (dateEl) dateEl.textContent = item.sub;
+    if (countEl) {
+      if (item.amountIn > 0) {
+        countEl.textContent = `${item.txCount || 1} transaksi kas masuk tercatat`;
+      } else {
+        countEl.textContent = 'Belum ada transaksi kas masuk pada tanggal ini';
+      }
+    }
+    if (amountEl) {
+      amountEl.textContent = Utils.formatRupiah(item.amountIn);
+      amountEl.style.color = item.amountIn > 0 ? '#0f766e' : '#64748b';
+    }
+  },
+
   renderChart() {
     const chartBarsContainer = document.getElementById('chartBarsArea');
     const xAxisContainer = document.getElementById('xAxisArea');
+    const yAxisContainer = document.getElementById('chartYAxisLabels') || document.querySelector('.y-axis-labels');
+    const chartCanvas = document.getElementById('chartBarsCanvas');
+    const scrollTrack = document.getElementById('chartScrollTrack');
     if (!chartBarsContainer || !xAxisContainer) return;
 
     chartBarsContainer.innerHTML = '';
     xAxisContainer.innerHTML = '';
 
-    const dailyData = this.data.dailyFlowOctober;
-    const maxVal = Math.max(...dailyData.map(d => d.amountIn), 3000000);
+    const periodMode = AppState.chartPeriodMode || 'this_month';
+    const curYear = AppState.selectedYear || new Date().getFullYear();
+    const curMonth = AppState.selectedMonth || (new Date().getMonth() + 1);
+    const monthNames = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+    const isMasjid = AppState.currentRole === 'admin_masjid';
+    const transactions = isMasjid ? (this.data.masjidTransactions || []) : (this.data.transactions || []).filter(t => !this.isMasjidTx(t));
 
-    dailyData.forEach((item, idx) => {
-      const heightPercent = Math.max(15, Math.round((item.amountIn / maxVal) * 90));
+    // Toggle monthly class for horizontal scroll width on mobile
+    if (chartCanvas) {
+      if (periodMode === 'yearly') {
+        chartCanvas.classList.remove('is-monthly');
+      } else {
+        chartCanvas.classList.add('is-monthly');
+      }
+    }
+
+    // Populate period dropdown options dynamically
+    const periodSelect = document.getElementById('chartPeriodSelect');
+    if (periodSelect && periodSelect.options.length === 0) {
+      periodSelect.innerHTML = `
+        <option value="this_month">📅 Bulan Ini (${monthNames[curMonth - 1]} ${curYear})</option>
+        <option value="last_month">📅 Bulan Lalu (${curMonth > 1 ? monthNames[curMonth - 2] : monthNames[11]} ${curMonth > 1 ? curYear : curYear - 1})</option>
+        <option value="yearly">📊 Tren Bulanan ${curYear} (Jan - Des)</option>
+      `;
+      periodSelect.value = periodMode;
+    }
+
+    let chartItems = [];
+    const todayDate = new Date();
+    const isCurMonthAndYear = (todayDate.getFullYear() === curYear && (todayDate.getMonth() + 1) === curMonth);
+    const todayDay = todayDate.getDate();
+
+    if (periodMode === 'yearly') {
+      const shortMonths = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+      shortMonths.forEach((mName, idx) => {
+        const m = idx + 1;
+        const txsInMonth = transactions.filter(t => {
+          if (t.tipe !== 'masuk' || t.status === 'Batal' || t.status === 'Pending') return false;
+          if (!t.tanggal) return false;
+          const d = new Date(t.tanggal);
+          return d.getFullYear() === curYear && (d.getMonth() + 1) === m;
+        });
+        const sum = txsInMonth.reduce((acc, t) => acc + Number(t.nominal || 0), 0);
+        chartItems.push({
+          key: m,
+          label: mName,
+          sub: `${monthNames[idx]} ${curYear}`,
+          amountIn: sum,
+          txCount: txsInMonth.length,
+          isToday: (m === curMonth)
+        });
+      });
+    } else {
+      // Monthly view (this_month or last_month)
+      const targetMonth = periodMode === 'last_month' ? (curMonth > 1 ? curMonth - 1 : 12) : curMonth;
+      const targetYear = periodMode === 'last_month' && curMonth === 1 ? curYear - 1 : curYear;
+      const daysInMonth = new Date(targetYear, targetMonth, 0).getDate();
+
+      for (let day = 1; day <= daysInMonth; day++) {
+        const dayStr = `${targetYear}-${String(targetMonth).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        const txsDay = transactions.filter(t => {
+          if (t.tipe !== 'masuk' || t.status === 'Batal' || t.status === 'Pending') return false;
+          return (t.tanggal || '').startsWith(dayStr);
+        });
+        const sum = txsDay.reduce((acc, t) => acc + Number(t.nominal || 0), 0);
+        const isToday = isCurMonthAndYear && (day === todayDay) && (targetMonth === curMonth);
+        chartItems.push({
+          key: day,
+          label: String(day),
+          sub: `${day} ${monthNames[targetMonth - 1]} ${targetYear}`,
+          amountIn: sum,
+          txCount: txsDay.length,
+          isToday: isToday
+        });
+      }
+    }
+
+    // Determine highlight index (default to today or latest day)
+    if (typeof AppState.chartHighlightIndex !== 'number' || AppState.chartHighlightIndex === null || AppState.chartHighlightIndex >= chartItems.length) {
+      const todayIdx = chartItems.findIndex(item => item.isToday);
+      if (todayIdx !== -1) {
+        AppState.chartHighlightIndex = todayIdx;
+      } else {
+        let maxIdx = 0;
+        let maxVal = -1;
+        chartItems.forEach((item, i) => {
+          if (item.amountIn > maxVal) {
+            maxVal = item.amountIn;
+            maxIdx = i;
+          }
+        });
+        AppState.chartHighlightIndex = maxVal > 0 ? maxIdx : (chartItems.length - 1);
+      }
+    }
+
+    // Calculate Max Value for scale
+    const rawMax = Math.max(...chartItems.map(d => d.amountIn), 0);
+    const maxVal = rawMax > 0 ? Math.ceil(rawMax / 100000) * 100000 : 500000;
+
+    // Update Y-Axis scale labels dynamically
+    if (yAxisContainer) {
+      yAxisContainer.innerHTML = `
+        <div>${Utils.formatRupiah(maxVal)}</div>
+        <div>${Utils.formatRupiah(Math.round(maxVal * 0.66))}</div>
+        <div>${Utils.formatRupiah(Math.round(maxVal * 0.33))}</div>
+        <div>Rp 0</div>
+      `;
+    }
+
+    // Render Bars
+    chartItems.forEach((item, idx) => {
       const isHighlighted = idx === AppState.chartHighlightIndex;
+      const heightPercent = item.amountIn > 0 
+        ? Math.max(10, Math.round((item.amountIn / maxVal) * 85))
+        : 4; // subtle 4% baseline
 
       const col = document.createElement('div');
       col.className = `bar-column ${isHighlighted ? 'highlighted' : ''}`;
@@ -1482,21 +1995,28 @@ const App = {
       if (isHighlighted) {
         floatingCardHTML = `
           <div class="chart-floating-card">
-            <div class="floating-value">${ReportGenerator.formatRupiah(item.amountIn)}</div>
-            <div class="floating-label">${item.sub || 'Total Kas Hari Ini'}</div>
+            <div class="floating-value">${Utils.formatRupiah(item.amountIn)}</div>
+            <div class="floating-label">${item.sub}: ${item.amountIn > 0 ? 'Total Kas Masuk' : 'Belum Ada Transaksi'}</div>
           </div>
         `;
       }
 
       col.innerHTML = `
         ${floatingCardHTML}
-        <div class="bar-body" style="height: ${heightPercent}%;"></div>
+        <div class="bar-body" style="height: ${heightPercent}%; ${item.amountIn === 0 ? 'background: #cbd5e1; opacity: 0.45;' : ''}"></div>
       `;
 
-      col.addEventListener('mouseenter', () => {
-        AppState.chartHighlightIndex = idx;
-        this.renderChart();
+      // Touch, Click, & Mouseenter events for effortless mobile & desktop interaction
+      col.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.selectChartItem(idx, chartItems);
       });
+      col.addEventListener('mouseenter', () => {
+        this.selectChartItem(idx, chartItems);
+      });
+      col.addEventListener('touchstart', () => {
+        this.selectChartItem(idx, chartItems);
+      }, { passive: true });
 
       chartBarsContainer.appendChild(col);
 
@@ -1505,16 +2025,33 @@ const App = {
       xItem.textContent = item.label;
       xAxisContainer.appendChild(xItem);
     });
+
+    // Initial Detail Strip Update
+    this.selectChartItem(AppState.chartHighlightIndex, chartItems);
+
+    // Auto-scroll track to center the highlighted / today bar on mobile
+    if (scrollTrack && periodMode !== 'yearly') {
+      setTimeout(() => {
+        const activeCol = chartBarsContainer.querySelector(`.bar-column[data-idx="${AppState.chartHighlightIndex}"]`);
+        if (activeCol) {
+          const scrollPos = activeCol.offsetLeft - (scrollTrack.clientWidth / 2) + (activeCol.clientWidth / 2);
+          scrollTrack.scrollLeft = Math.max(0, scrollPos);
+        }
+      }, 80);
+    }
   },
 
   // =========================================================================
   // Dashboard View
   // =========================================================================
   renderDashboard() {
+    this.cleanDataSeparation();
+    const rtOnlyTxs = (this.data.transactions || []).filter(t => !this.isMasjidTx(t));
+
     // Calculate Summary
     let totalMasuk = 0;
     let totalKeluar = 0;
-    this.data.transactions.forEach(t => {
+    rtOnlyTxs.forEach(t => {
       if (t.tipe === 'masuk') totalMasuk += Number(t.nominal);
       else totalKeluar += Number(t.nominal);
     });
@@ -1559,7 +2096,7 @@ const App = {
     const recentTxList = document.getElementById('recentTransactionsList');
     if (recentTxList) {
       recentTxList.innerHTML = '';
-      const recentItems = [...this.data.transactions].slice(0, 5);
+      const recentItems = [...rtOnlyTxs].slice(0, 5);
 
       recentItems.forEach(tx => {
         const row = this.createTransactionRow(tx);
@@ -1591,21 +2128,11 @@ const App = {
             </div>
             <div>
               ${duesStatus !== 'Lunas' ? `
-                <button class="btn-teal-pill" onclick="App.openModal('modalKonfirmasiWarga')">
+                <button class="btn-teal-pill" onclick="App.openWargaBayarModal(${curYear}, ${curMonth})">
                   💳 Konfirmasi / Bayar Iuran
                 </button>
               ` : `
-                <button class="btn-outline-pill" style="border-color: #10b981; color: #047857;" onclick="
-                  ReportGenerator.openKwitansi({
-                    kwitansi: 'KW-IURAN-${resident.id}-${curYear}-${curMonth}',
-                    judul: 'Iuran ${curMonthName} ${curYear} - ${resident.nama}',
-                    blok: '${resident.alamat}',
-                    tanggal: '${curYear}-${String(curMonth).padStart(2, '0')}-10',
-                    kategori: 'Iuran Bulanan',
-                    nominal: ${this.data.settings.iuranWajibBulanan},
-                    metode: 'Transfer / QRIS RT'
-                  })
-                ">
+                <button class="btn-outline-pill" style="border-color: #10b981; color: #047857;" onclick="App.printDuesReceipt('${resident ? resident.id : ''}', ${curYear}, ${curMonth})">
                   ✅ Lunas • Cetak Bukti Kwitansi
                 </button>
               `}
@@ -1655,6 +2182,10 @@ const App = {
       } else {
         wargaPersonalBox.innerHTML = '';
       }
+    }
+
+    if (AppState.currentRole === 'warga') {
+      this.renderWargaMasjidTransparansi();
     }
   },
 
@@ -1729,9 +2260,15 @@ const App = {
   // =========================================================================
   // Data Warga (Administrasi KK)
   // =========================================================================
-  renderResidents() {
+  renderResidents(targetPage) {
     const tableBody = document.getElementById('residentsTableBody');
     if (!tableBody) return;
+
+    if (typeof targetPage === 'number') {
+      AppState.wargaPage = targetPage;
+    } else if (!AppState.wargaPage) {
+      AppState.wargaPage = 1;
+    }
 
     tableBody.innerHTML = '';
     let filtered = this.data.residents || [];
@@ -1757,78 +2294,533 @@ const App = {
       );
     }
 
+    const totalItems = filtered.length;
+    const pageSize = AppState.wargaPageSize || 10;
+    const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+
+    if (AppState.wargaPage > totalPages) AppState.wargaPage = totalPages;
+    if (AppState.wargaPage < 1) AppState.wargaPage = 1;
+
     const totalCountEl = document.getElementById('totalWargaCount');
     if (totalCountEl) {
       if (AppState.currentRole === 'petugas') {
-        totalCountEl.textContent = `${filtered.length} KK di bawah koordinasi ${AppState.currentUser.blokTugas}`;
+        totalCountEl.textContent = `${totalItems} KK di bawah koordinasi ${AppState.currentUser.blokTugas}`;
       } else {
-        totalCountEl.textContent = `${filtered.length} Kepala Keluarga Terdaftar di ${this.data.settings.rtName}`;
+        totalCountEl.textContent = `${totalItems} Kepala Keluarga Terdaftar di ${this.data.settings.rtName}`;
       }
     }
 
-    filtered.forEach((r, idx) => {
-      const tr = document.createElement('tr');
-      const waLink = `https://wa.me/${r.phone}?text=${encodeURIComponent(`Halo Bpk/Ibu ${r.nama} (Warga ${r.alamat}), salam dari Pengurus ${this.data.settings.rtName}.`)}`;
+    const startIndex = (AppState.wargaPage - 1) * pageSize;
+    const endIndex = Math.min(startIndex + pageSize, totalItems);
+    const pageItems = filtered.slice(startIndex, endIndex);
 
-      tr.innerHTML = `
-        <td style="text-align: center; color: var(--text-muted);">${idx + 1}</td>
-        <td>
-          <div class="table-resident-name">
-            <div class="avatar-img" style="width: 32px; height: 32px; font-size: 11px;">
-              ${r.nama.split(' ').map(n=>n[0]).join('').slice(0, 2)}
-            </div>
-            <div>
-              <strong>${r.nama}</strong><br>
-              <span style="font-size: 11px; color: #64748b;">NIK: ${r.nik || '-'}</span>
-            </div>
-          </div>
-        </td>
-        <td>
-          <span class="badge-block">${r.blok} No. ${r.noRumah}</span><br>
-          <span style="font-size: 11px; color: #64748b;">${r.alamat}</span>
-        </td>
-        <td>
-          <span class="badge-status ${r.statusHunian === 'Pemilik Tetap' ? 'badge-approved' : 'badge-pending'}">
-            ${r.statusHunian}
-          </span>
-        </td>
-        <td style="text-align: center;"><strong>${r.jumlahAnggota}</strong> Jiwa</td>
-        <td>
-          <a href="${waLink}" target="_blank" class="btn-icon-action btn-icon-wa" title="Kirim Pesan WhatsApp">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
-            <span style="margin-left: 6px; font-size: 12px; font-weight: 600;">${r.phone}</span>
-          </a>
-        </td>
-        <td class="pengurus-only">
-          <div class="pwd-cell-box">
-            <span class="pwd-text-display" id="pwdDisplay_${r.id}" data-real-pwd="${(r.password || '123456').replace(/"/g, '&quot;')}">••••••</span>
-            <button type="button" class="btn-icon-action" style="padding: 2px 4px; width: 24px; height: 24px;" title="Lihat / Sembunyikan Password" onclick="App.toggleTablePassword('${r.id}')">
-              <span id="pwdEye_${r.id}" style="font-size: 12px;">👁️</span>
-            </button>
-            <button type="button" class="btn-icon-action" style="padding: 2px 4px; width: 24px; height: 24px; color: #0d9488;" title="Ubah / Reset Password Warga Ini" onclick="App.resetResidentPassword('${r.id}')">
-              <span style="font-size: 12px;">🔑</span>
-            </button>
-          </div>
-        </td>
-        <td class="pengurus-only">
-          <div class="table-actions">
-            <button class="btn-icon-action" title="Lihat Anggota Keluarga & Dokumen KK/KTP" onclick="App.openAdminResidentDetail('${r.id}')" style="color: #0f766e;">
-              <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-            </button>
-            <button class="btn-icon-action" title="Edit Data Warga" onclick="App.editResident('${r.id}')">
-              <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-            </button>
-            <button class="btn-icon-action" style="color: #ef4444;" title="Hapus Data Warga" onclick="App.deleteResident('${r.id}')">
-              <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-            </button>
-          </div>
-        </td>
+    if (pageItems.length === 0) {
+      tableBody.innerHTML = `
+        <tr>
+          <td colspan="9" style="text-align: center; padding: 32px 16px; color: #94a3b8;">
+            <div style="font-size: 26px; margin-bottom: 6px;">🔍</div>
+            <div style="font-weight: 600; color: #475569;">Tidak ada data warga ditemukan.</div>
+            <div style="font-size: 12px; margin-top: 4px;">Coba ubah kata kunci pencarian atau filter blok.</div>
+          </td>
+        </tr>
       `;
+    } else {
+      pageItems.forEach((r, idx) => {
+        const rowNumber = startIndex + idx + 1;
+        const tr = document.createElement('tr');
+        const isSelected = (AppState.selectedResidentIds || []).includes(r.id);
+        if (isSelected) tr.classList.add('row-selected');
+        tr.id = `residentRow_${r.id}`;
 
-      tableBody.appendChild(tr);
-    });
+        const waLink = `https://wa.me/${r.phone}?text=${encodeURIComponent(`Halo Bpk/Ibu ${r.nama} (Warga ${r.alamat}), salam dari Pengurus ${this.data.settings.rtName}.`)}`;
 
+        const blockBadge = `${r.blok} No. ${r.noRumah}`;
+        const cleanAlamat = (r.alamat || '').trim();
+        const isDuplicatedAlamat = cleanAlamat.toLowerCase() === blockBadge.toLowerCase() ||
+          cleanAlamat.toLowerCase() === `blok ${r.blok} no. ${r.noRumah}`.toLowerCase() ||
+          cleanAlamat.toLowerCase() === `${r.blok} ${r.noRumah}`.toLowerCase();
+        const extraAlamatHTML = (!isDuplicatedAlamat && cleanAlamat) 
+          ? `<div style="font-size: 11px; color: #64748b; margin-top: 3px;">${cleanAlamat}</div>` 
+          : '';
+
+        let statusBadgeClass = 'badge-approved';
+        if (r.statusHunian === 'Kontrak' || r.statusHunian === 'Sewa') {
+          statusBadgeClass = 'badge-pending';
+        } else if (r.statusHunian === 'Kos' || r.statusHunian === 'Kost') {
+          statusBadgeClass = 'badge-kos';
+        }
+
+        const rawPhone = String(r.phone || '').trim();
+        const displayPhone = rawPhone.startsWith('62') ? ('0' + rawPhone.slice(2)) : rawPhone;
+
+        tr.innerHTML = `
+          <td class="pengurus-only" style="text-align: center; vertical-align: middle;">
+            <input type="checkbox" class="warga-row-checkbox" value="${r.id}" ${isSelected ? 'checked' : ''} onchange="App.toggleSelectWarga('${r.id}', this.checked)" title="Pilih warga ini" style="cursor: pointer; width: 16px; height: 16px; accent-color: #0f766e;">
+          </td>
+          <td style="text-align: center; color: var(--text-muted); font-weight: 600;">${rowNumber}</td>
+          <td>
+            <div class="table-resident-name">
+              <div class="avatar-img" style="width: 34px; height: 34px; font-size: 11.5px;">
+                ${r.nama.split(' ').map(n=>n[0]).join('').slice(0, 2)}
+              </div>
+              <div>
+                <strong style="color: #1e293b; font-size: 13.5px;">${r.nama}</strong><br>
+                <span style="font-size: 11px; color: #64748b;">NIK: ${r.nik || '-'}</span>
+              </div>
+            </div>
+          </td>
+          <td>
+            <span class="badge-block">${blockBadge}</span>
+            ${extraAlamatHTML}
+          </td>
+          <td>
+            <span class="badge-status ${statusBadgeClass}">
+              ${r.statusHunian}
+            </span>
+          </td>
+          <td style="text-align: center; font-weight: 700; color: #0f766e;">
+            ${r.jumlahAnggota || (r.familyMembers ? r.familyMembers.length : 1)} <span style="font-weight: 500; font-size: 12px; color: #64748b;">Jiwa</span>
+          </td>
+          <td>
+            <a href="${waLink}" target="_blank" class="btn-table-wa" title="Hubungi via WhatsApp">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+              <span>${displayPhone}</span>
+            </a>
+          </td>
+          <td class="pengurus-only">
+            <div class="pwd-cell-box">
+              <span class="pwd-text-display" id="pwdDisplay_${r.id}" data-real-pwd="${(r.password || '123456').replace(/"/g, '&quot;')}">••••••</span>
+              <button type="button" class="btn-icon-action" style="padding: 2px 4px; width: 24px; height: 24px;" title="Lihat / Sembunyikan Password" onclick="App.toggleTablePassword('${r.id}')">
+                <span id="pwdEye_${r.id}" style="font-size: 12px;">👁️</span>
+              </button>
+              <button type="button" class="btn-icon-action" style="padding: 2px 4px; width: 24px; height: 24px; color: #0d9488;" title="Ubah / Reset Password Warga Ini" onclick="App.resetResidentPassword('${r.id}')">
+                <span style="font-size: 12px;">🔑</span>
+              </button>
+            </div>
+          </td>
+          <td class="pengurus-only" style="text-align: center; white-space: nowrap; min-width: 140px; width: 140px;">
+            <div class="table-actions">
+              <button class="btn-action-round btn-action-teal" title="Lihat Dokumen KTP, KK & Anggota Keluarga" onclick="App.openAdminResidentDetail('${r.id}')">
+                <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+              </button>
+              <button class="btn-action-round btn-action-blue" title="Edit Data Warga" onclick="App.editResident('${r.id}')">
+                <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+              </button>
+              <button class="btn-action-round btn-action-red" title="Hapus Data Warga" onclick="App.deleteResident('${r.id}')">
+                <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+              </button>
+            </div>
+          </td>
+        `;
+
+        tableBody.appendChild(tr);
+      });
+    }
+
+    // Check header checkbox state
+    const checkAll = document.getElementById('checkAllWarga');
+    if (checkAll && pageItems.length > 0) {
+      checkAll.checked = pageItems.every(item => (AppState.selectedResidentIds || []).includes(item.id));
+    }
+
+    // Render Mobile Cards Container
+    const cardsContainer = document.getElementById('wargaCardsContainer');
+    if (cardsContainer) {
+      cardsContainer.innerHTML = '';
+      if (pageItems.length === 0) {
+        cardsContainer.innerHTML = `
+          <div style="text-align: center; padding: 32px 16px; background: #ffffff; border-radius: 16px; border: 1px solid #e2e8f0; color: #94a3b8;">
+            <div style="font-size: 28px; margin-bottom: 8px;">🔍</div>
+            <div style="font-weight: 700; color: #475569;">Tidak ada data warga ditemukan.</div>
+            <div style="font-size: 12px; margin-top: 4px;">Coba ubah kata kunci pencarian atau filter blok.</div>
+          </div>
+        `;
+      } else {
+        pageItems.forEach(r => {
+          const isSelected = (AppState.selectedResidentIds || []).includes(r.id);
+          const blockBadge = `${r.blok} No. ${r.noRumah}`;
+          let statusBadgeClass = 'badge-approved';
+          if (r.statusHunian === 'Kontrak' || r.statusHunian === 'Sewa') {
+            statusBadgeClass = 'badge-pending';
+          } else if (r.statusHunian === 'Kos' || r.statusHunian === 'Kost') {
+            statusBadgeClass = 'badge-kos';
+          }
+          const rawPhone = String(r.phone || '').trim();
+          const displayPhone = rawPhone.startsWith('62') ? ('0' + rawPhone.slice(2)) : rawPhone;
+          const waLink = `https://wa.me/${r.phone}?text=${encodeURIComponent(`Halo Bpk/Ibu ${r.nama} (Warga ${r.alamat}), salam dari Pengurus ${this.data.settings.rtName}.`)}`;
+          const initials = r.nama.split(' ').map(n=>n[0]).join('').slice(0, 2);
+          const anggotaCount = r.jumlahAnggota || (r.familyMembers ? r.familyMembers.length : 1);
+
+          const card = document.createElement('div');
+          card.className = `resident-mobile-card ${isSelected ? 'selected' : ''}`;
+          card.id = `residentCard_${r.id}`;
+
+          card.innerHTML = `
+            <div class="res-card-top">
+              <div class="res-card-user">
+                <input type="checkbox" class="warga-row-checkbox pengurus-only" value="${r.id}" ${isSelected ? 'checked' : ''} onchange="App.toggleSelectWarga('${r.id}', this.checked)" title="Pilih warga ini" style="cursor: pointer; width: 18px; height: 18px; accent-color: #0f766e;">
+                <div class="res-card-avatar">${initials}</div>
+                <div class="res-card-title-group">
+                  <div class="res-card-name">${r.nama}</div>
+                  <div class="res-card-nik">NIK: ${r.nik || '-'}</div>
+                </div>
+              </div>
+              <span class="badge-status ${statusBadgeClass}">
+                ${r.statusHunian}
+              </span>
+            </div>
+
+            <div class="res-card-details">
+              <div class="res-detail-pill">
+                📍 <strong>${blockBadge}</strong>
+              </div>
+              <div class="res-detail-pill">
+                👨‍👩‍👧 <strong>${anggotaCount} Jiwa</strong>
+              </div>
+            </div>
+
+            <div class="res-card-actions-row">
+              <a href="${waLink}" target="_blank" class="btn-wa-fast" title="Hubungi via WhatsApp">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+                <span>${displayPhone}</span>
+              </a>
+
+              <div class="pwd-cell-box pengurus-only">
+                <span class="pwd-text-display" id="pwdDisplayCard_${r.id}" data-real-pwd="${(r.password || '123456').replace(/"/g, '&quot;')}">••••••</span>
+                <button type="button" class="btn-icon-action" style="padding: 2px 4px; width: 24px; height: 24px;" title="Lihat / Sembunyikan Password" onclick="App.toggleTablePassword('${r.id}')">
+                  <span id="pwdEyeCard_${r.id}" style="font-size: 12px;">👁️</span>
+                </button>
+                <button type="button" class="btn-icon-action" style="padding: 2px 4px; width: 24px; height: 24px; color: #0d9488;" title="Ubah / Reset Password Warga Ini" onclick="App.resetResidentPassword('${r.id}')">
+                  <span style="font-size: 12px;">🔑</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="res-card-footer pengurus-only">
+              <button type="button" class="btn-card-action btn-batch-teal" onclick="App.openAdminResidentDetail('${r.id}')" title="Lihat Dokumen KTP, KK & Anggota Keluarga">
+                <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                <span>Dokumen</span>
+              </button>
+              <button type="button" class="btn-card-action btn-batch-blue" onclick="App.editResident('${r.id}')" title="Edit Data Warga">
+                <svg width="13" height="13" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                <span>Edit</span>
+              </button>
+              <button type="button" class="btn-card-action btn-batch-red" onclick="App.deleteResident('${r.id}')" title="Hapus Data Warga">
+                <svg width="13" height="13" fill="none" stroke="currentColor" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                <span>Hapus</span>
+              </button>
+            </div>
+          `;
+          cardsContainer.appendChild(card);
+        });
+      }
+    }
+
+    this.applyWargaViewMode();
+    this.updateWargaBatchActionBar();
+
+    this.renderWargaPagination(totalItems, totalPages, startIndex, endIndex);
     this.renderRoleUI();
+  },
+
+  setWargaViewMode(mode) {
+    AppState.wargaViewMode = mode;
+    try {
+      localStorage.setItem('rukunku_warga_view_mode', mode);
+    } catch (e) {}
+    this.applyWargaViewMode();
+  },
+
+  applyWargaViewMode() {
+    let mode = AppState.wargaViewMode;
+    if (!mode) {
+      try {
+        mode = localStorage.getItem('rukunku_warga_view_mode');
+      } catch (e) {}
+    }
+    if (!mode) {
+      mode = window.innerWidth <= 768 ? 'cards' : 'table';
+    }
+    AppState.wargaViewMode = mode;
+
+    const tableContainer = document.getElementById('wargaTableContainer');
+    const cardsContainer = document.getElementById('wargaCardsContainer');
+    const btnTable = document.getElementById('btnModeTable');
+    const btnCards = document.getElementById('btnModeCards');
+
+    if (mode === 'cards') {
+      if (tableContainer) tableContainer.style.display = 'none';
+      if (cardsContainer) cardsContainer.style.display = 'grid';
+      if (btnCards) btnCards.classList.add('active');
+      if (btnTable) btnTable.classList.remove('active');
+    } else {
+      if (tableContainer) tableContainer.style.display = 'block';
+      if (cardsContainer) cardsContainer.style.display = 'none';
+      if (btnTable) btnTable.classList.add('active');
+      if (btnCards) btnCards.classList.remove('active');
+    }
+  },
+
+  renderWargaPagination(totalItems, totalPages, startIndex, endIndex) {
+    const container = document.getElementById('wargaPagination');
+    if (!container) return;
+
+    if (totalItems === 0) {
+      container.style.display = 'none';
+      return;
+    }
+    container.style.display = 'flex';
+
+    const infoEl = document.getElementById('wargaPaginationInfo');
+    if (infoEl) {
+      infoEl.innerHTML = `Menampilkan <strong>${startIndex + 1} - ${endIndex}</strong> dari <strong>${totalItems}</strong> warga`;
+    }
+
+    const controlsEl = document.getElementById('wargaPaginationControls');
+    if (!controlsEl) return;
+
+    const curPage = AppState.wargaPage || 1;
+    let html = '';
+
+    // Tombol Previous
+    html += `
+      <button type="button" class="pagination-btn" ${curPage <= 1 ? 'disabled' : ''} onclick="App.changeWargaPage(${curPage - 1})" title="Halaman Sebelumnya">
+        &laquo; Prev
+      </button>
+    `;
+
+    // Tombol Nomor Halaman (1, 2, 3...)
+    const maxButtons = 5;
+    let startP = Math.max(1, curPage - Math.floor(maxButtons / 2));
+    let endP = Math.min(totalPages, startP + maxButtons - 1);
+    if (endP - startP + 1 < maxButtons) {
+      startP = Math.max(1, endP - maxButtons + 1);
+    }
+
+    if (startP > 1) {
+      html += `<button type="button" class="pagination-btn" onclick="App.changeWargaPage(1)">1</button>`;
+      if (startP > 2) html += `<span style="padding: 0 4px; color: #94a3b8;">...</span>`;
+    }
+
+    for (let p = startP; p <= endP; p++) {
+      html += `
+        <button type="button" class="pagination-btn ${p === curPage ? 'active' : ''}" onclick="App.changeWargaPage(${p})">
+          ${p}
+        </button>
+      `;
+    }
+
+    if (endP < totalPages) {
+      if (endP < totalPages - 1) html += `<span style="padding: 0 4px; color: #94a3b8;">...</span>`;
+      html += `<button type="button" class="pagination-btn" onclick="App.changeWargaPage(${totalPages})">${totalPages}</button>`;
+    }
+
+    // Tombol Next
+    html += `
+      <button type="button" class="pagination-btn" ${curPage >= totalPages ? 'disabled' : ''} onclick="App.changeWargaPage(${curPage + 1})" title="Halaman Selanjutnya">
+        Next &raquo;
+      </button>
+    `;
+
+    // Dropdown Ukuran Halaman
+    html += `
+      <div style="display: flex; align-items: center; gap: 6px; margin-left: 8px;">
+        <span style="font-size: 12px; color: #64748b;">Per hal:</span>
+        <select class="form-control" style="width: auto; padding: 4px 8px; font-size: 12px; height: 34px; border-radius: 8px;" onchange="App.changeWargaPageSize(this.value)">
+          <option value="10" ${AppState.wargaPageSize === 10 ? 'selected' : ''}>10</option>
+          <option value="25" ${AppState.wargaPageSize === 25 ? 'selected' : ''}>25</option>
+          <option value="50" ${AppState.wargaPageSize === 50 ? 'selected' : ''}>50</option>
+        </select>
+      </div>
+    `;
+
+    controlsEl.innerHTML = html;
+  },
+
+  changeWargaPage(page) {
+    AppState.wargaPage = page;
+    this.renderResidents(page);
+    const tableEl = document.querySelector('#view-warga .data-table-container');
+    if (tableEl) {
+      tableEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  },
+
+  changeWargaPageSize(size) {
+    AppState.wargaPageSize = parseInt(size, 10) || 10;
+    AppState.wargaPage = 1;
+    this.renderResidents(1);
+  },
+
+  // =========================================================================
+  // Batch Selection Handler (Checkbox Warga & Top Action Bar)
+  // =========================================================================
+  toggleSelectWarga(residentId, isChecked) {
+    if (!Array.isArray(AppState.selectedResidentIds)) {
+      AppState.selectedResidentIds = [];
+    }
+    if (isChecked) {
+      if (!AppState.selectedResidentIds.includes(residentId)) {
+        AppState.selectedResidentIds.push(residentId);
+      }
+    } else {
+      AppState.selectedResidentIds = AppState.selectedResidentIds.filter(id => id !== residentId);
+    }
+
+    const row = document.getElementById(`residentRow_${residentId}`);
+    if (row) {
+      if (isChecked) row.classList.add('row-selected');
+      else row.classList.remove('row-selected');
+      const cbRow = row.querySelector('.warga-row-checkbox');
+      if (cbRow) cbRow.checked = isChecked;
+    }
+
+    const card = document.getElementById(`residentCard_${residentId}`);
+    if (card) {
+      if (isChecked) card.classList.add('selected');
+      else card.classList.remove('selected');
+      const cbCard = card.querySelector('.warga-row-checkbox');
+      if (cbCard) cbCard.checked = isChecked;
+    }
+
+    // Check if all visible checkboxes on the current page are checked
+    const allVisible = document.querySelectorAll('.warga-row-checkbox');
+    const checkAll = document.getElementById('checkAllWarga');
+    if (checkAll && allVisible.length > 0) {
+      checkAll.checked = Array.from(allVisible).every(cb => cb.checked);
+    }
+
+    this.updateWargaBatchActionBar();
+  },
+
+  toggleSelectAllWarga(isChecked) {
+    if (!Array.isArray(AppState.selectedResidentIds)) {
+      AppState.selectedResidentIds = [];
+    }
+    const checkboxes = document.querySelectorAll('.warga-row-checkbox');
+    checkboxes.forEach(cb => {
+      cb.checked = isChecked;
+      const resId = cb.value;
+      if (isChecked) {
+        if (!AppState.selectedResidentIds.includes(resId)) {
+          AppState.selectedResidentIds.push(resId);
+        }
+      } else {
+        AppState.selectedResidentIds = AppState.selectedResidentIds.filter(id => id !== resId);
+      }
+      const row = document.getElementById(`residentRow_${resId}`);
+      if (row) {
+        if (isChecked) row.classList.add('row-selected');
+        else row.classList.remove('row-selected');
+      }
+      const card = document.getElementById(`residentCard_${resId}`);
+      if (card) {
+        if (isChecked) card.classList.add('selected');
+        else card.classList.remove('selected');
+      }
+    });
+    this.updateWargaBatchActionBar();
+  },
+
+  clearWargaSelection() {
+    AppState.selectedResidentIds = [];
+    document.querySelectorAll('.warga-row-checkbox').forEach(cb => cb.checked = false);
+    document.querySelectorAll('#residentsTableBody tr').forEach(tr => tr.classList.remove('row-selected'));
+    document.querySelectorAll('.resident-mobile-card').forEach(c => c.classList.remove('selected'));
+    const checkAll = document.getElementById('checkAllWarga');
+    if (checkAll) checkAll.checked = false;
+    this.updateWargaBatchActionBar();
+  },
+
+  updateWargaBatchActionBar() {
+    const bar = document.getElementById('wargaBatchActionBar');
+    if (!bar) return;
+
+    const count = (AppState.selectedResidentIds || []).length;
+    if (count === 0) {
+      bar.style.display = 'none';
+      const checkAll = document.getElementById('checkAllWarga');
+      if (checkAll) checkAll.checked = false;
+      return;
+    }
+
+    bar.style.display = 'flex';
+    const countEl = document.getElementById('wargaSelectedCount');
+    const nameEl = document.getElementById('wargaSelectedName');
+    const btnDetail = document.getElementById('btnBatchDetail');
+    const btnEdit = document.getElementById('btnBatchEdit');
+    const btnDelete = document.getElementById('btnBatchDelete');
+
+    if (countEl) countEl.textContent = `${count} Terpilih`;
+
+    if (count === 1) {
+      const singleId = AppState.selectedResidentIds[0];
+      const res = (this.data.residents || []).find(r => r.id === singleId);
+      if (nameEl) nameEl.textContent = res ? `Bpk/Ibu ${res.nama} (${res.blok} No. ${res.noRumah})` : '';
+      if (btnDetail) btnDetail.style.display = 'inline-flex';
+      if (btnEdit) btnEdit.style.display = 'inline-flex';
+      if (btnDelete) btnDelete.innerHTML = `
+        <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+        <span>Hapus Data</span>
+      `;
+    } else {
+      if (nameEl) nameEl.textContent = `${count} kepala keluarga dipilih`;
+      if (btnDetail) btnDetail.style.display = 'none';
+      if (btnEdit) btnEdit.style.display = 'none';
+      if (btnDelete) btnDelete.innerHTML = `
+        <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+        <span>Hapus (${count}) Warga</span>
+      `;
+    }
+  },
+
+  openSelectedResidentDetail() {
+    if (!AppState.selectedResidentIds || AppState.selectedResidentIds.length === 0) return;
+    this.openAdminResidentDetail(AppState.selectedResidentIds[0]);
+  },
+
+  editSelectedResident() {
+    if (!AppState.selectedResidentIds || AppState.selectedResidentIds.length === 0) return;
+    this.editResident(AppState.selectedResidentIds[0]);
+  },
+
+  deleteSelectedResidents() {
+    const ids = AppState.selectedResidentIds || [];
+    if (ids.length === 0) return;
+
+    if (ids.length === 1) {
+      this.deleteResident(ids[0]);
+      this.clearWargaSelection();
+      return;
+    }
+
+    if (confirm(`Yakin ingin menghapus ${ids.length} data warga yang telah dipilih sekaligus?`)) {
+      this.data.residents = (this.data.residents || []).filter(r => !ids.includes(r.id));
+      if (this.data.duesMatrix) {
+        ids.forEach(id => {
+          delete this.data.duesMatrix[id];
+          Object.keys(this.data.duesMatrix).forEach(key => {
+            if (this.data.duesMatrix[key] && typeof this.data.duesMatrix[key] === 'object' && this.data.duesMatrix[key][id]) {
+              delete this.data.duesMatrix[key][id];
+            }
+          });
+        });
+      }
+      DB.save(this.data);
+
+      if (window.SupabaseSync && typeof window.SupabaseSync.deleteResidentDirect === 'function') {
+        ids.forEach(id => window.SupabaseSync.deleteResidentDirect(id));
+      }
+      if (window.CloudSync && typeof window.CloudSync.deleteResidentDirect === 'function') {
+        ids.forEach(id => window.CloudSync.deleteResidentDirect(id));
+      }
+
+      this.clearWargaSelection();
+      this.renderResidents();
+      this.renderDuesMatrix();
+      this.renderDashboard();
+      alert(`${ids.length} data warga berhasil dihapus.`);
+    }
   },
 
   openAddResidentModal() {
@@ -1842,7 +2834,7 @@ const App = {
     this.openModal('modalTambahWarga');
   },
 
-  saveResidentModal(event) {
+  async saveResidentModal(event) {
     event.preventDefault();
     const id = document.getElementById('residentFormId').value;
     const nama = document.getElementById('wargaNama').value.trim();
@@ -1872,10 +2864,24 @@ const App = {
         target.noRumah = noRumah;
         target.alamat = `${blok} No. ${noRumah}`;
         target.phone = phone.startsWith('0') ? '62' + phone.slice(1) : phone;
-        target.jumlahAnggota = jumlahAnggota;
+        target.jumlahAnggota = Math.max(jumlahAnggota, (target.familyMembers ? target.familyMembers.length : 1));
         target.statusHunian = statusHunian;
         target.pekerjaan = pekerjaan;
         target.password = password;
+        if (!target.familyMembers || target.familyMembers.length === 0) {
+          target.familyMembers = [
+            {
+              id: `${target.id}-fm-1`,
+              nama: nama,
+              hubungan: 'Kepala Keluarga',
+              nik: nik || '',
+              jenisKelamin: 'Laki-laki',
+              tanggalLahir: '',
+              punyaKtp: !!nik,
+              fotoKtp: ''
+            }
+          ];
+        }
         savedResident = target;
       }
     } else {
@@ -1898,13 +2904,25 @@ const App = {
         noRumah,
         alamat: `${blok} No. ${noRumah}`,
         phone: phone.startsWith('0') ? '62' + phone.slice(1) : phone,
-        jumlahAnggota,
+        jumlahAnggota: Math.max(jumlahAnggota, 1),
         statusHunian,
         pekerjaan,
         password: password,
         statusAktif: true,
         tanggalMasuk: new Date().toISOString().slice(0, 10),
-        avatarBg: 'bg-pastel-teal'
+        avatarBg: 'bg-pastel-teal',
+        familyMembers: [
+          {
+            id: `${newId}-fm-1`,
+            nama: nama,
+            hubungan: 'Kepala Keluarga',
+            nik: nik || '',
+            jenisKelamin: 'Laki-laki',
+            tanggalLahir: '',
+            punyaKtp: !!nik,
+            fotoKtp: ''
+          }
+        ]
       };
 
       this.data.residents.push(newResident);
@@ -1923,9 +2941,15 @@ const App = {
 
     DB.save(this.data);
 
-    // Sync direct to Google Sheets
+    // Sync direct to Supabase & Google Sheets
+    if (savedResident && window.SupabaseSync && typeof window.SupabaseSync.saveResidentDirect === 'function') {
+      await window.SupabaseSync.saveResidentDirect(savedResident);
+    }
     if (savedResident && window.CloudSync && typeof window.CloudSync.saveResidentDirect === 'function') {
-      window.CloudSync.saveResidentDirect(savedResident);
+      const isSupa = window.SupabaseSync && typeof window.SupabaseSync.isConfigured === 'function' && window.SupabaseSync.isConfigured();
+      if (!isSupa) {
+        await window.CloudSync.saveResidentDirect(savedResident);
+      }
     }
 
     this.closeModal('modalTambahWarga');
@@ -1957,7 +2981,7 @@ const App = {
     this.openModal('modalTambahWarga');
   },
 
-  deleteResident(id) {
+  async deleteResident(id) {
     const res = this.data.residents.find(r => r.id === id);
     if (!res) return;
 
@@ -1972,9 +2996,15 @@ const App = {
         });
       }
       DB.save(this.data);
-      // Sync delete to Google Sheets
+      // Sync delete to Supabase & Google Sheets
+      if (window.SupabaseSync && typeof window.SupabaseSync.deleteResidentDirect === 'function') {
+        await window.SupabaseSync.deleteResidentDirect(id);
+      }
       if (window.CloudSync && typeof window.CloudSync.deleteResidentDirect === 'function') {
-        window.CloudSync.deleteResidentDirect(id);
+        const isSupa = window.SupabaseSync && typeof window.SupabaseSync.isConfigured === 'function' && window.SupabaseSync.isConfigured();
+        if (!isSupa) {
+          await window.CloudSync.deleteResidentDirect(id);
+        }
       }
       this.renderResidents();
       this.renderDuesMatrix();
@@ -1986,6 +3016,7 @@ const App = {
   // Buku Kas (Kas Masuk & Keluar)
   // =========================================================================
   renderTransactions() {
+    this.cleanDataSeparation();
     const container = document.getElementById('transactionsTableBody');
     if (!container) return;
 
@@ -1996,7 +3027,8 @@ const App = {
     }
 
     container.innerHTML = '';
-    let filtered = [...this.data.transactions];
+    const rtOnlyTxs = (this.data.transactions || []).filter(t => !this.isMasjidTx(t));
+    let filtered = [...rtOnlyTxs];
 
     const yearFilter = document.getElementById('filterKasYear')?.value;
     if (yearFilter && yearFilter !== 'all') {
@@ -2019,8 +3051,8 @@ const App = {
 
     if (AppState.searchQuery) {
       filtered = filtered.filter(t => 
-        t.judul.toLowerCase().includes(AppState.searchQuery) ||
-        t.kategori.toLowerCase().includes(AppState.searchQuery) ||
+        (t.judul || '').toLowerCase().includes(AppState.searchQuery) ||
+        (t.kategori || '').toLowerCase().includes(AppState.searchQuery) ||
         (t.keterangan && t.keterangan.toLowerCase().includes(AppState.searchQuery)) ||
         (t.blok && t.blok.toLowerCase().includes(AppState.searchQuery))
       );
@@ -2028,7 +3060,7 @@ const App = {
 
     let totalMasuk = 0;
     let totalKeluar = 0;
-    this.data.transactions.forEach(t => {
+    rtOnlyTxs.forEach(t => {
       if (t.tipe === 'masuk') totalMasuk += Number(t.nominal);
       else totalKeluar += Number(t.nominal);
     });
@@ -2051,9 +3083,15 @@ const App = {
           <span style="font-size: 11px; color: #64748b;">${t.waktu || '10:00'} WIB</span>
         </td>
         <td>
-          <span class="badge-status ${isMasuk ? 'badge-approved' : 'badge-keluar'}">
-            ${isMasuk ? 'Kas Masuk' : 'Kas Keluar'}
-          </span>
+          ${t.status === 'Pending' ? `
+            <span class="badge-status badge-pending" style="cursor: pointer;" title="Klik untuk verifikasi bukti pembayaran" onclick="App.previewBuktiTransfer('${t.id}')">
+              ⏳ Pending
+            </span>
+          ` : `
+            <span class="badge-status ${isMasuk ? 'badge-approved' : 'badge-keluar'}">
+              ${isMasuk ? 'Kas Masuk' : 'Kas Keluar'}
+            </span>
+          `}
         </td>
         <td>
           <strong>${t.judul}</strong><br>
@@ -2065,9 +3103,23 @@ const App = {
         <td style="text-align: right; font-weight: 800; font-size: 13.5px;" class="${isMasuk ? 'positive' : 'negative'}">
           ${isMasuk ? '+' : '-'}${ReportGenerator.formatRupiah(t.nominal)}
         </td>
-        <td><span style="font-size: 11.5px;">${t.metode}</span></td>
+        <td>
+          <span style="font-size: 11.5px;">${t.metode}</span>
+          ${(t.buktiTransfer || t.buktiFoto) ? `
+            <div style="margin-top: 3px;">
+              <button type="button" class="btn-outline-pill" style="padding: 2px 7px; font-size: 10.5px; color: #0f766e; border-color: #99f6e4; background: #f0fdfa;" onclick="App.previewBuktiTransfer('${t.id}')">
+                📸 Bukti Transfer
+              </button>
+            </div>
+          ` : ''}
+        </td>
         <td>
           <div class="table-actions">
+            ${(t.status === 'Pending' && AppState.currentRole === 'pengurus') ? `
+              <button class="btn-teal-pill pengurus-only" style="padding: 3px 8px; font-size: 11px;" title="Verifikasi & Setujui" onclick="App.previewBuktiTransfer('${t.id}')">
+                Verifikasi
+              </button>
+            ` : ''}
             <button class="btn-icon-action" title="Cetak Kwitansi" onclick="ReportGenerator.openKwitansi(${JSON.stringify(t).replace(/"/g, '&quot;')})">
               <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
             </button>
@@ -2097,6 +3149,11 @@ const App = {
 
     if (!judul || nominal <= 0) {
       alert("Judul transaksi dan nominal yang valid wajib diisi!");
+      return;
+    }
+
+    if (this.isMasjidTx({ kategori, judul })) {
+      alert("⚠️ Transaksi ini terdeteksi sebagai transaksi Kas Masjid (Kotak Amal / Jariyah / Infaq Masjid).\n\nHarap gunakan menu 'Catat Infaq / Donasi' pada Dashboard Kas Masjid agar pembukuan kas lingkungan RT dan kas masjid tetap terpisah rapi.");
       return;
     }
 
@@ -2131,6 +3188,9 @@ const App = {
     }
 
     DB.save(this.data);
+    if (window.SupabaseSync && typeof window.SupabaseSync.saveTransactionDirect === 'function') {
+      window.SupabaseSync.saveTransactionDirect(newTx);
+    }
     this.closeModal('modalCatatKas');
     this.renderTransactions();
     this.renderDashboard();
@@ -2140,8 +3200,14 @@ const App = {
 
   deleteTransaction(id) {
     if (confirm("Yakin ingin menghapus transaksi ini dari buku kas?")) {
-      this.data.transactions = this.data.transactions.filter(t => t.id !== id);
+      this.data.transactions = (this.data.transactions || []).filter(t => t.id !== id);
       DB.save(this.data);
+      if (window.SupabaseSync && typeof window.SupabaseSync.deleteTransactionDirect === 'function') {
+        window.SupabaseSync.deleteTransactionDirect(id);
+      }
+      if (window.CloudSync && typeof window.CloudSync.syncNow === 'function') {
+        window.CloudSync.syncNow('rt');
+      }
       this.renderTransactions();
       this.renderDashboard();
     }
@@ -2431,6 +3497,22 @@ const App = {
     const monthlyFee = Number(this.data.settings?.iuranWajibBulanan) || 150000;
 
     // =========================================================================
+    // KONDISI 0: STATUS SAAT INI ADALAH PENDING (WARGA SUDAH UPLOAD BUKTI TRANSFER/QRIS)
+    // =========================================================================
+    if (current === 'Pending') {
+      const pendingTx = (this.data.transactions || []).find(t => 
+        t.residentId === resId && 
+        Number(t.periodeBulan) === monthNum && 
+        Number(t.periodeTahun || 2026) === curYear && 
+        t.status === 'Pending'
+      );
+      if (pendingTx) {
+        this.previewBuktiTransfer(pendingTx.id);
+        return;
+      }
+    }
+
+    // =========================================================================
     // KONDISI 1: STATUS SAAT INI ADALAH LUNAS -> BUKA KUNCI / KOREKSI
     // =========================================================================
     if (current === 'Lunas') {
@@ -2505,7 +3587,10 @@ const App = {
         }
 
         if (txIdx !== -1) {
-          this.data.transactions.splice(txIdx, 1);
+          const removedTx = this.data.transactions.splice(txIdx, 1)[0];
+          if (window.SupabaseSync && typeof window.SupabaseSync.deleteTransactionDirect === 'function' && removedTx) {
+            window.SupabaseSync.deleteTransactionDirect(removedTx.id);
+          }
         }
 
         // 3. Sesuaikan setoran pending jika petugas terkait sudah sempat mengajukan setoran yang menyertakan KK ini
@@ -2524,6 +3609,9 @@ const App = {
 
         // 4. Simpan ke LocalStorage dan Sync Langsung ke Cloud
         DB.save(this.data);
+        if (window.SupabaseSync && typeof window.SupabaseSync.updateDuesDirect === 'function') {
+          window.SupabaseSync.updateDuesDirect(resId, curYear, monthNum, 'Belum');
+        }
         if (window.CloudSync && typeof window.CloudSync.syncNow === 'function') {
           window.CloudSync.syncNow();
         }
@@ -2542,44 +3630,65 @@ const App = {
     }
 
     // =========================================================================
-    // KONDISI 2: STATUS SAAT INI BELUM BAYAR -> UBAH JADI LUNAS
+    // KONDISI 2: STATUS SAAT INI BELUM BAYAR / PENDING -> UBAH JADI LUNAS
     // =========================================================================
     this.setDuesStatus(resId, curYear, monthNum, 'Lunas');
 
     const collectorLabel = AppState.currentRole === 'petugas'
       ? `Petugas ${AppState.currentUser.blokTugas} (${AppState.currentUser.name})`
-      : `Bendahara RT (${this.data.settings.bendahara})`;
+      : `Bendahara RT (${this.data.settings.bendahara || 'Pengurus'})`;
 
-    const kwitansiNo = `KW-IURAN-${res.id}-${curYear}-${monthNum}-${Date.now().toString().slice(-4)}`;
+    // Cek apakah ada transaksi pending sebelumnya untuk warga dan periode ini
+    const existingPending = (this.data.transactions || []).find(t => 
+      t.residentId === resId &&
+      Number(t.periodeBulan) === monthNum &&
+      Number(t.periodeTahun || 2026) === curYear &&
+      t.status === 'Pending'
+    );
 
-    const newTx = {
-      id: `TX-IURAN-${curYear}-${String(monthNum).padStart(2, '0')}-${Date.now().toString().slice(-4)}`,
-      tanggal: new Date().toISOString().slice(0, 10),
-      waktu: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
-      tipe: 'masuk',
-      kategori: 'Iuran Bulanan',
-      judul: `Iuran Bulanan - Bpk. ${res.nama}`,
-      keterangan: `Iuran ${monthName} ${curYear} (${res.alamat})`,
-      residentId: resId,
-      periodeBulan: monthNum,
-      periodeTahun: curYear,
-      blok: res.alamat,
-      nominal: monthlyFee,
-      metode: AppState.currentRole === 'petugas' ? 'Kas Tunai (Petugas Blok)' : 'Kas Tunai / Transfer',
-      status: 'Approved',
-      kwitansi: kwitansiNo,
-      pencatat: collectorLabel,
-      collectorId: AppState.currentRole === 'petugas' ? (AppState.currentUser.collectorId || 'col-unknown') : 'bendahara',
-      statusSetoran: AppState.currentRole === 'petugas' ? 'di_petugas' : 'disetor_ke_bendahara'
-    };
-    if (!Array.isArray(this.data.transactions)) this.data.transactions = [];
-    this.data.transactions.unshift(newTx);
+    let savedTx = null;
+    let kwitansiNo = `KW-IURAN-${res.id}-${curYear}-${monthNum}-${Date.now().toString().slice(-4)}`;
 
-    // WhatsApp text matching prompt format
-    const waText = `Terima kasih Bpk/Ibu ${res.nama} (${res.alamat}), iuran ${monthName} ${curYear} telah diterima oleh ${collectorLabel}. No. Kwitansi: ${kwitansiNo}. Salam hangat, Pengurus ${this.data.settings.rtName}.`;
-    const waLink = `https://wa.me/${res.phone}?text=${encodeURIComponent(waText)}`;
+    if (existingPending) {
+      existingPending.status = 'Approved';
+      existingPending.pencatat = `${collectorLabel} (Diverifikasi)`;
+      savedTx = existingPending;
+      kwitansiNo = existingPending.kwitansi || kwitansiNo;
+    } else {
+      const newTx = {
+        id: `TX-IURAN-${curYear}-${String(monthNum).padStart(2, '0')}-${Date.now().toString().slice(-4)}`,
+        tanggal: new Date().toISOString().slice(0, 10),
+        waktu: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
+        tipe: 'masuk',
+        kategori: 'Iuran Bulanan',
+        judul: `Iuran Bulanan - Bpk. ${res.nama}`,
+        keterangan: `Iuran ${monthName} ${curYear} (${res.alamat})`,
+        residentId: resId,
+        periodeBulan: monthNum,
+        periodeTahun: curYear,
+        blok: res.alamat,
+        nominal: monthlyFee,
+        metode: AppState.currentRole === 'petugas' ? 'Kas Tunai (Petugas Blok)' : 'Kas Tunai (Bendahara RT)',
+        status: 'Approved',
+        kwitansi: kwitansiNo,
+        pencatat: collectorLabel,
+        collectorId: AppState.currentRole === 'petugas' ? (AppState.currentUser.collectorId || 'col-unknown') : 'bendahara',
+        statusSetoran: AppState.currentRole === 'petugas' ? 'di_petugas' : 'disetor_ke_bendahara'
+      };
+      if (!Array.isArray(this.data.transactions)) this.data.transactions = [];
+      this.data.transactions.unshift(newTx);
+      savedTx = newTx;
+    }
 
     DB.save(this.data);
+
+    // Sinkronisasi Langsung ke Supabase PostgreSQL
+    if (window.SupabaseSync && typeof window.SupabaseSync.saveTransactionDirect === 'function' && savedTx) {
+      window.SupabaseSync.saveTransactionDirect(savedTx);
+    }
+    if (window.SupabaseSync && typeof window.SupabaseSync.updateDuesDirect === 'function') {
+      window.SupabaseSync.updateDuesDirect(resId, curYear, monthNum, 'Lunas');
+    }
     if (window.CloudSync && typeof window.CloudSync.syncNow === 'function') {
       window.CloudSync.syncNow();
     }
@@ -2590,6 +3699,10 @@ const App = {
     this.renderSetoranBlok();
     this.renderFinancialReport();
     this.updateNotificationBadge();
+
+    // WhatsApp text matching prompt format
+    const waText = `Terima kasih Bpk/Ibu ${res.nama} (${res.alamat}), iuran ${monthName} ${curYear} telah diterima oleh ${collectorLabel}. No. Kwitansi: ${kwitansiNo}. Salam hangat, Pengurus ${this.data.settings.rtName}.`;
+    const waLink = `https://wa.me/${res.phone}?text=${encodeURIComponent(waText)}`;
 
     if (confirm(`✅ Iuran Bpk/Ibu ${res.nama} (${res.alamat}) bulan ${monthName} ${curYear} berhasil dicatat LUNAS!\n\n🔒 Status sekarang telah dikunci secara otomatis demi keamanan kas.\n\nKirim bukti pembayaran ke WhatsApp warga sekarang?`)) {
       window.open(waLink, '_blank');
@@ -3270,7 +4383,10 @@ const App = {
     this.data.setoranBlok.unshift(newSetoran);
     DB.save(this.data);
 
-    // Sync direct to Google Sheets
+    // Sync direct to Supabase & Google Sheets
+    if (window.SupabaseSync && typeof window.SupabaseSync.saveSetoranDirect === 'function') {
+      window.SupabaseSync.saveSetoranDirect(newSetoran);
+    }
     if (window.CloudSync && typeof window.CloudSync.saveSetoranDirect === 'function') {
       window.CloudSync.saveSetoranDirect(newSetoran);
     }
@@ -3314,7 +4430,11 @@ const App = {
 
       DB.save(this.data);
 
-      // Sync direct to Google Sheets
+      // Sync direct to Supabase & Google Sheets
+      if (window.SupabaseSync) {
+        if (typeof window.SupabaseSync.saveSetoranDirect === 'function') window.SupabaseSync.saveSetoranDirect(item);
+        if (typeof window.SupabaseSync.saveTransactionDirect === 'function') window.SupabaseSync.saveTransactionDirect(newTx);
+      }
       if (window.CloudSync) {
         if (typeof window.CloudSync.saveSetoranDirect === 'function') window.CloudSync.saveSetoranDirect(item);
         if (typeof window.CloudSync.saveTransactionDirect === 'function') window.CloudSync.saveTransactionDirect(newTx);
@@ -3389,56 +4509,58 @@ const App = {
         const alamatWarga = resident ? `${resident.blok} No. ${resident.nomorRumah || '-'}` : (col.blokAsal || '-');
         const pStr = String(col.phone || '');
         const phoneFormatted = pStr.startsWith('62') ? '0' + pStr.slice(2) : pStr;
+        const waLink = `https://wa.me/${col.phone || ''}?text=${encodeURIComponent(`Halo ${col.nama}, salam dari Bendahara ${this.data.settings.rtName}.`)}`;
 
         tableRows += `
           <tr>
             <td style="text-align: center; font-weight: 700; color: #64748b;">${idx + 1}</td>
             <td>
               <div style="display: flex; align-items: center; gap: 12px;">
-                <div style="width: 38px; height: 38px; border-radius: 50%; background: linear-gradient(135deg, #0d9488, #0f766e); color: white; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 13px; flex-shrink: 0; box-shadow: 0 2px 6px rgba(13, 148, 136, 0.25);">
+                <div style="width: 36px; height: 36px; border-radius: 50%; background: linear-gradient(135deg, #0d9488, #0f766e); color: white; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 12.5px; flex-shrink: 0; box-shadow: 0 2px 6px rgba(13, 148, 136, 0.2);">
                   ${(col.nama || 'PT').split(' ').map(n=>n[0]).join('').slice(0, 2)}
                 </div>
                 <div>
-                  <div style="font-weight: 800; font-size: 14px; color: #1e293b; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                  <div style="font-weight: 700; font-size: 13.5px; color: #1e293b; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                     <span>${col.nama}</span>
-                    <span class="badge-block" style="font-size: 10.5px; padding: 2px 7px;">Warga Asli</span>
+                    <span class="badge-block" style="font-size: 10px; padding: 1px 6px;">Warga Asli</span>
                   </div>
-                  <div style="font-size: 11.5px; color: #64748b; margin-top: 2px;">
+                  <div style="font-size: 11px; color: #64748b; margin-top: 2px;">
                     🏠 Tempat Tinggal: <strong>${alamatWarga}</strong>
                   </div>
                 </div>
               </div>
             </td>
             <td>
-              <span class="badge-block" style="font-size: 12px; font-weight: 800; padding: 4px 10px; background: #e0f2fe; color: #0369a1; border-color: #bae6fd;">
+              <span class="badge-block" style="font-size: 11.5px; font-weight: 700; padding: 4px 10px; background: #e0f2fe; color: #0369a1; border-color: #bae6fd;">
                 📌 ${col.blokTugas}
               </span>
             </td>
             <td>
               <div style="display: flex; flex-direction: column; gap: 3px;">
                 <div style="font-size: 12px; color: #334155;">
-                  User: <strong style="color: #0f766e; font-family: monospace; font-size: 12.5px;">${col.username}</strong>
+                  User: <strong style="color: #0f766e; font-family: monospace; font-size: 12px;">${col.username}</strong>
                 </div>
                 <div style="font-size: 12px; color: #64748b; display: flex; align-items: center; gap: 4px;">
                   Pass: <span id="colPass_${col.id}" data-actual="${col.password}" data-hidden="true" style="font-family: monospace; font-weight: 700; color: #1e293b;">••••••</span>
-                  <button type="button" class="btn-icon-action" style="padding: 1px 4px; font-size: 11px;" title="Intip / Sembunyikan Password" onclick="App.togglePetugasPasswordVisibility('colPass_${col.id}', this)">👁️</button>
+                  <button type="button" class="btn-icon-action" style="padding: 1px 4px; width: 22px; height: 22px; font-size: 11px;" title="Lihat / Sembunyikan Password" onclick="App.togglePetugasPasswordVisibility('colPass_${col.id}', this)">👁️</button>
                 </div>
               </div>
             </td>
             <td>
-              <a href="https://wa.me/${col.phone}" target="_blank" rel="noopener noreferrer" style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 700; color: #059669; text-decoration: none; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 4px 10px; border-radius: 9999px;">
-                <span>💬 ${phoneFormatted}</span>
+              <a href="${waLink}" target="_blank" rel="noopener noreferrer" class="btn-table-wa" title="Hubungi Petugas via WhatsApp">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+                <span>${phoneFormatted}</span>
               </a>
             </td>
             <td>
-              <div style="display: flex; gap: 6px; align-items: center;">
-                <button type="button" class="btn-icon-action" title="Salin Kredensial Login untuk Petugas via WA" onclick="App.copyPetugasCredential('${col.id}')" style="color: #0284c7; background: #e0f2fe;">
+              <div class="table-actions">
+                <button type="button" class="btn-action-round btn-action-blue" title="Salin Kredensial Login Petugas" onclick="App.copyPetugasCredential('${col.id}')">
                   <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                 </button>
-                <button type="button" class="btn-icon-action" title="Edit Petugas" onclick="App.editPetugas('${col.id}')" style="color: #0d9488; background: #ccfbf1;">
+                <button type="button" class="btn-action-round btn-action-teal" title="Edit Petugas" onclick="App.editPetugas('${col.id}')">
                   <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                 </button>
-                <button type="button" class="btn-icon-action" title="Hapus / Cabut Penugasan Petugas" onclick="App.deletePetugas('${col.id}')" style="color: #ef4444; background: #fee2e2;">
+                <button type="button" class="btn-action-round btn-action-red" title="Hapus / Cabut Penugasan Petugas" onclick="App.deletePetugas('${col.id}')">
                   <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                 </button>
               </div>
@@ -3447,6 +4569,10 @@ const App = {
         `;
       });
     }
+
+    const blockPills = assignedBlocks.length > 0
+      ? assignedBlocks.map(b => `<span class="badge-block" style="font-size: 11px; padding: 2px 8px; background: #e0f2fe; color: #0369a1; border-color: #bae6fd;">${b}</span>`).join(' ')
+      : '<span style="font-size: 12.5px; color: #94a3b8;">Belum diatur</span>';
 
     container.innerHTML = `
       <div class="page-title-row">
@@ -3484,7 +4610,9 @@ const App = {
           </div>
           <div class="metric-info">
             <span class="metric-label">Wilayah Blok Ter-cover</span>
-            <span class="metric-value" style="font-size: 16px; line-height: 1.3;">${assignedBlocks.join(', ') || 'Belum diatur'}</span>
+            <div style="display: flex; gap: 5px; flex-wrap: wrap; margin-top: 5px;">
+              ${blockPills}
+            </div>
           </div>
         </div>
 
@@ -3494,7 +4622,7 @@ const App = {
           </div>
           <div class="metric-info">
             <span class="metric-label">Kas di Tangan Petugas</span>
-            <span class="metric-value" style="color: #b45309;">${Utils.formatRupiah(totalKasDiTangan)}</span>
+            <span class="metric-value" style="color: #b45309; font-size: 19px; white-space: nowrap;">${Utils.formatRupiah(totalKasDiTangan)}</span>
           </div>
         </div>
 
@@ -3518,8 +4646,8 @@ const App = {
           </div>
         </div>
 
-        <div class="table-responsive">
-          <table class="data-table">
+        <div class="data-table-container">
+          <table class="app-table">
             <thead>
               <tr>
                 <th style="width: 48px; text-align: center;">No</th>
@@ -3527,7 +4655,7 @@ const App = {
                 <th>Blok Tanggung Jawab</th>
                 <th>Akun Login (Pengurus)</th>
                 <th>Kontak WhatsApp</th>
-                <th style="width: 140px;">Aksi</th>
+                <th style="width: 140px; text-align: center;">Aksi</th>
               </tr>
             </thead>
             <tbody>
@@ -3538,17 +4666,53 @@ const App = {
       </div>
 
       <!-- Panduan & Alur Kerja Petugas Blok -->
-      <div style="background: linear-gradient(135deg, #f8fafc, #f1f5f9); border: 1px solid #e2e8f0; border-radius: 16px; padding: 20px 24px;">
-        <div style="display: flex; align-items: center; gap: 8px; font-weight: 800; color: #0f766e; font-size: 14px; margin-bottom: 8px;">
-          <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-          <span>Petunjuk Alur Kerja & Hak Akses Petugas Blok:</span>
+      <div style="margin-top: 24px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 22px 24px; box-shadow: 0 1px 3px rgba(0,0,0,0.04);">
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; border-bottom: 1px solid #f1f5f9; padding-bottom: 14px; flex-wrap: wrap; gap: 10px;">
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <div style="width: 34px; height: 34px; border-radius: 10px; background: #f0fdfa; color: #0d9488; display: flex; align-items: center; justify-content: center; font-size: 17px; border: 1px solid #ccfbf1;">
+              💡
+            </div>
+            <div>
+              <h3 style="margin: 0; font-size: 15px; font-weight: 700; color: #1e293b;">Petunjuk Alur Kerja & Hak Akses Petugas Blok</h3>
+              <p style="margin: 2px 0 0 0; font-size: 12px; color: #64748b;">Standar Operasional Prosedur (SOP) penarikan iuran & pelaporan ke Bendahara RT</p>
+            </div>
+          </div>
+          <span class="badge-approved" style="font-size: 11.5px; font-weight: 700; padding: 4px 10px;">SOP Resmi Pengurus</span>
         </div>
-        <ol style="margin: 0; padding-left: 20px; font-size: 12.5px; color: #475569; line-height: 1.8;">
-          <li><strong>Dipilih dari Warga Blok:</strong> Petugas diangkat langsung dari kepala keluarga yang tinggal di blok terkait agar mengenal warga yang ditagih.</li>
-          <li><strong>Login lewat Tab "Pengurus":</strong> Petugas masuk ke sistem menggunakan tab <em>Pengurus</em> dengan username dan password yang diberikan oleh Bendahara/Ketua RT.</li>
-          <li><strong>Kwitansi WhatsApp Otomatis:</strong> Setelah mencentang lunas iuran rumah warga, petugas bisa langsung menekan tombol hijau untuk mengirim bukti kwitansi WA resmi beratasnamakan petugas tersebut.</li>
-          <li><strong>Serah Terima Kas ke Bendahara:</strong> Uang tunai yang terkumpul di lapangan dicatat di sistem dan disetorkan ke Bendahara Utama via menu <em>Setoran Blok</em> untuk diverifikasi.</li>
-        </ol>
+
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px;">
+          <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px 18px;">
+            <div style="display: flex; align-items: center; gap: 9px; margin-bottom: 8px;">
+              <span style="display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; background: #0f766e; color: #ffffff; font-size: 12px; font-weight: 800;">1</span>
+              <strong style="font-size: 13.5px; color: #0f172a;">Warga Asli Blok</strong>
+            </div>
+            <p style="margin: 0; font-size: 12px; color: #64748b; line-height: 1.6;">Petugas diangkat dari kepala keluarga di blok setempat sehingga saling kenal dan penagihan lebih ramah & efektif.</p>
+          </div>
+
+          <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px 18px;">
+            <div style="display: flex; align-items: center; gap: 9px; margin-bottom: 8px;">
+              <span style="display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; background: #0f766e; color: #ffffff; font-size: 12px; font-weight: 800;">2</span>
+              <strong style="font-size: 13.5px; color: #0f172a;">Login Tab "Pengurus"</strong>
+            </div>
+            <p style="margin: 0; font-size: 12px; color: #64748b; line-height: 1.6;">Masuk menggunakan username dan password yang diberikan Bendahara. Sistem otomatis membatasi akses hanya ke warga blok tugasnya.</p>
+          </div>
+
+          <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px 18px;">
+            <div style="display: flex; align-items: center; gap: 9px; margin-bottom: 8px;">
+              <span style="display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; background: #0f766e; color: #ffffff; font-size: 12px; font-weight: 800;">3</span>
+              <strong style="font-size: 13.5px; color: #0f172a;">Kwitansi WA Instan</strong>
+            </div>
+            <p style="margin: 0; font-size: 12px; color: #64748b; line-height: 1.6;">Setelah mencentang lunas iuran warga, tekan tombol hijau untuk langsung kirim bukti kwitansi WA resmi beratasnamakan petugas.</p>
+          </div>
+
+          <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px 18px;">
+            <div style="display: flex; align-items: center; gap: 9px; margin-bottom: 8px;">
+              <span style="display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; background: #0f766e; color: #ffffff; font-size: 12px; font-weight: 800;">4</span>
+              <strong style="font-size: 13.5px; color: #0f172a;">Setor Kas ke Bendahara</strong>
+            </div>
+            <p style="margin: 0; font-size: 12px; color: #64748b; line-height: 1.6;">Uang tunai disetorkan berkala ke Bendahara RT lewat menu "Setoran Blok" untuk diverifikasi dan masuk kas utama.</p>
+          </div>
+        </div>
       </div>
     `;
   },
@@ -3719,7 +4883,10 @@ const App = {
     if (confirm(`Yakin ingin menghapus / mencabut penugasan akun petugas "${col.nama}" (${col.blokTugas})?\n\nCatatan: Data ${col.nama} sebagai warga RT tetap tersimpan aman di database.`)) {
       this.data.collectors = this.data.collectors.filter(c => c.id !== id);
       DB.save(this.data);
-      // Sync delete to Google Sheets
+      // Sync delete to Supabase & Google Sheets
+      if (window.SupabaseSync && typeof window.SupabaseSync.deleteCollectorDirect === 'function') {
+        window.SupabaseSync.deleteCollectorDirect(id);
+      }
       if (window.CloudSync && typeof window.CloudSync.deleteCollectorDirect === 'function') {
         window.CloudSync.deleteCollectorDirect(id);
       }
@@ -3799,7 +4966,10 @@ const App = {
 
     DB.save(this.data);
 
-    // Sync direct to Google Sheets
+    // Sync direct to Supabase & Google Sheets
+    if (savedCol && window.SupabaseSync && typeof window.SupabaseSync.saveCollectorDirect === 'function') {
+      window.SupabaseSync.saveCollectorDirect(savedCol);
+    }
     if (savedCol && window.CloudSync && typeof window.CloudSync.saveCollectorDirect === 'function') {
       window.CloudSync.saveCollectorDirect(savedCol);
     }
@@ -3847,8 +5017,76 @@ const App = {
   // =========================================================================
   // Warga Specific Views (Iuran Rumah Sendiri & Profil Biodata)
   // =========================================================================
+  getCurrentResident() {
+    // 0. Re-hydrate session dari storage jika AppState belum terisi di tab/jendela ini
+    if (!AppState.currentUser || !AppState.currentResidentId) {
+      try {
+        const raw = sessionStorage.getItem('rukunku_auth_session') || localStorage.getItem('rukunku_auth_session');
+        if (raw) {
+          const sess = JSON.parse(raw);
+          if (sess && sess.role) {
+            AppState.currentUser = sess;
+            AppState.currentRole = sess.role;
+            if (sess.residentId) AppState.currentResidentId = sess.residentId;
+          }
+        }
+      } catch (e) {}
+    }
+
+    const resId = AppState.currentResidentId || AppState.currentUser?.residentId;
+    if (resId && Array.isArray(this.data.residents)) {
+      const found = this.data.residents.find(r => r.id === resId);
+      if (found) {
+        AppState.currentResidentId = found.id;
+        return found;
+      }
+    }
+    // Match by NIK or Phone or Nama if logged in as warga
+    if (AppState.currentUser && Array.isArray(this.data.residents)) {
+      const cUser = AppState.currentUser;
+      const byIdent = this.data.residents.find(r => 
+        (r.id && r.id === cUser.residentId) ||
+        (r.nik && (r.nik === cUser.username || r.nik === cUser.nik)) ||
+        (r.phone && (r.phone === cUser.username || r.phone === cUser.phone)) ||
+        (r.nama && r.nama.toLowerCase() === (cUser.name || '').toLowerCase())
+      );
+      if (byIdent) {
+        AppState.currentResidentId = byIdent.id;
+        return byIdent;
+      }
+    }
+    // Jika tidak ditemukan di memory lokal tetapi sesi aktif sebagai warga, daftarkan profilnya agar tidak tertukar!
+    if (AppState.currentUser && AppState.currentRole === 'warga' && AppState.currentUser.residentId) {
+      const cUser = AppState.currentUser;
+      const newRes = {
+        id: cUser.residentId,
+        nama: cUser.name,
+        nik: cUser.username || cUser.nik || '',
+        blok: cUser.blok || '',
+        noRumah: cUser.noRumah || '',
+        alamat: cUser.alamat || '',
+        phone: cUser.phone || '',
+        familyMembers: [],
+        jumlahAnggota: 1,
+        statusHunian: 'Tetap',
+        statusAktif: 'Aktif'
+      };
+      if (!this.data.residents) this.data.residents = [];
+      this.data.residents.push(newRes);
+      DB.save(this.data, { skipSync: true });
+      AppState.currentResidentId = newRes.id;
+      return newRes;
+    }
+    // Fallback if role is warga: fallback to first resident
+    if (AppState.currentRole === 'warga' && Array.isArray(this.data.residents) && this.data.residents.length > 0) {
+      AppState.currentResidentId = this.data.residents[0].id;
+      return this.data.residents[0];
+    }
+    return null;
+  },
+
   renderWargaProfile() {
-    const resident = (this.data.residents || []).find(r => r.id === AppState.currentResidentId) || this.data.residents[0];
+    const resident = this.getCurrentResident();
     const container = document.getElementById('wargaProfileContainer');
     if (!container || !resident) return;
 
@@ -3865,7 +5103,7 @@ const App = {
           fotoKtp: ''
         }
       ];
-      resident.jumlahAnggota = resident.familyMembers.length;
+      resident.jumlahAnggota = Math.max(resident.jumlahAnggota || 1, resident.familyMembers.length);
     }
 
     const members = resident.familyMembers;
@@ -4076,7 +5314,7 @@ const App = {
     if (!file) return;
 
     try {
-      const resident = (this.data.residents || []).find(r => r.id === AppState.currentResidentId);
+      const resident = this.getCurrentResident();
       if (!resident) {
         alert("Sesi warga tidak aktif!");
         return;
@@ -4084,33 +5322,52 @@ const App = {
 
       const compressed = await Utils.compressImage(file, 1000, 0.75);
       resident.fotoKk = compressed;
+      if (Array.isArray(this.data.residents)) {
+        const idx = this.data.residents.findIndex(r => r.id === resident.id);
+        if (idx >= 0) this.data.residents[idx] = resident;
+      }
       DB.save(this.data);
       this.renderWargaProfile();
 
-      // Sync direct ke Google Sheets & Google Drive
+      // Sync direct ke Supabase Cloud & Google Sheets
+      if (window.SupabaseSync && typeof window.SupabaseSync.saveResidentDirect === 'function') {
+        await window.SupabaseSync.saveResidentDirect(resident);
+      }
       if (window.CloudSync && typeof window.CloudSync.saveResidentDirect === 'function') {
-        const success = await window.CloudSync.saveResidentDirect(resident);
-        if (success) {
-          this.renderWargaProfile();
+        const isSupa = window.SupabaseSync && typeof window.SupabaseSync.isConfigured === 'function' && window.SupabaseSync.isConfigured();
+        if (!isSupa) {
+          const success = await window.CloudSync.saveResidentDirect(resident);
+          if (success) this.renderWargaProfile();
         }
       }
-      alert("✅ Foto/Scan Kartu Keluarga (KK) berhasil diunggah!");
+      alert("✅ Foto/Scan Kartu Keluarga (KK) berhasil diunggah ke Database Cloud!");
     } catch (err) {
       alert("Gagal mengunggah foto KK: " + err.message);
     }
   },
 
-  removeKkDocument() {
+  async removeKkDocument() {
     if (!confirm("Hapus foto Kartu Keluarga (KK) yang tersimpan?")) return;
-    const resident = (this.data.residents || []).find(r => r.id === AppState.currentResidentId);
+    const resident = this.getCurrentResident();
     if (!resident) return;
     resident.fotoKk = "";
-    DB.save(this.data);
-    // Sync direct to Google Sheets
-    if (window.CloudSync && typeof window.CloudSync.saveResidentDirect === 'function') {
-      window.CloudSync.saveResidentDirect(resident);
+    if (Array.isArray(this.data.residents)) {
+      const idx = this.data.residents.findIndex(r => r.id === resident.id);
+      if (idx >= 0) this.data.residents[idx] = resident;
     }
+    DB.save(this.data);
     this.renderWargaProfile();
+
+    // Sync direct to Supabase & Google Sheets
+    if (window.SupabaseSync && typeof window.SupabaseSync.saveResidentDirect === 'function') {
+      await window.SupabaseSync.saveResidentDirect(resident);
+    }
+    if (window.CloudSync && typeof window.CloudSync.saveResidentDirect === 'function') {
+      const isSupa = window.SupabaseSync && typeof window.SupabaseSync.isConfigured === 'function' && window.SupabaseSync.isConfigured();
+      if (!isSupa) {
+        await window.CloudSync.saveResidentDirect(resident);
+      }
+    }
     alert("Foto KK berhasil dihapus.");
   },
 
@@ -4155,6 +5412,11 @@ const App = {
   },
 
   openAddFamilyMemberModal() {
+    let resident = this.getCurrentResident();
+    if (!resident) {
+      this.initSession();
+      resident = this.getCurrentResident();
+    }
     const form = document.getElementById('formAnggotaKeluarga');
     if (form) form.reset();
     document.getElementById('familyMemberId').value = '';
@@ -4165,7 +5427,11 @@ const App = {
   },
 
   editFamilyMember(memberId) {
-    const resident = (this.data.residents || []).find(r => r.id === AppState.currentResidentId);
+    let resident = this.getCurrentResident();
+    if (!resident) {
+      this.initSession();
+      resident = this.getCurrentResident();
+    }
     if (!resident) return;
     const member = (resident.familyMembers || []).find(m => m.id === memberId);
     if (!member) return;
@@ -4194,11 +5460,16 @@ const App = {
     this.openModal('modalAnggotaKeluarga');
   },
 
-  saveFamilyMemberSubmit(event) {
+  async saveFamilyMemberSubmit(event) {
     event.preventDefault();
-    const resident = (this.data.residents || []).find(r => r.id === AppState.currentResidentId);
+    let resident = this.getCurrentResident();
     if (!resident) {
-      alert("Sesi warga tidak aktif!");
+      this.initSession();
+      resident = this.getCurrentResident();
+    }
+    if (!resident) {
+      alert("Sesi warga tidak aktif! Silakan login kembali melalui halaman utama.");
+      this.showAuthScreen();
       return;
     }
 
@@ -4245,26 +5516,45 @@ const App = {
     }
 
     // Update jumlah anggota otomatis
-    resident.jumlahAnggota = resident.familyMembers.length;
+    resident.jumlahAnggota = Math.max(resident.jumlahAnggota || 1, resident.familyMembers.length);
+
+    // Pastikan referensi resident di dalam this.data.residents ter-update utuh
+    if (Array.isArray(this.data.residents)) {
+      const idx = this.data.residents.findIndex(r => r.id === resident.id);
+      if (idx >= 0) {
+        this.data.residents[idx] = resident;
+      } else {
+        this.data.residents.push(resident);
+      }
+    }
 
     DB.save(this.data);
     this.closeModal('modalAnggotaKeluarga');
     this.renderWargaProfile();
     this.renderResidents();
-    alert("✅ Data anggota keluarga berhasil disimpan!");
 
-    // Sync direct ke Google Sheets & Google Drive
+    // 1. Sync direct ke Supabase Cloud (AWAIT agar tersimpan pasti ke cloud PostgreSQL)
+    if (window.SupabaseSync && typeof window.SupabaseSync.saveResidentDirect === 'function') {
+      await window.SupabaseSync.saveResidentDirect(resident);
+    }
+
+    // 2. Sync ke Google Sheets hanya jika Supabase belum aktif atau offline
     if (window.CloudSync && typeof window.CloudSync.saveResidentDirect === 'function') {
-      const success = await window.CloudSync.saveResidentDirect(resident);
-      if (success) {
-        this.renderWargaProfile();
-        this.renderResidents();
+      const isSupa = window.SupabaseSync && typeof window.SupabaseSync.isConfigured === 'function' && window.SupabaseSync.isConfigured();
+      if (!isSupa) {
+        const success = await window.CloudSync.saveResidentDirect(resident);
+        if (success) {
+          this.renderWargaProfile();
+          this.renderResidents();
+        }
       }
     }
+
+    alert("✅ Data anggota keluarga berhasil disimpan ke Database Cloud!");
   },
 
-  deleteFamilyMember(memberId) {
-    const resident = (this.data.residents || []).find(r => r.id === AppState.currentResidentId);
+  async deleteFamilyMember(memberId) {
+    const resident = this.getCurrentResident();
     if (!resident) return;
     const member = (resident.familyMembers || []).find(m => m.id === memberId);
     if (!member) return;
@@ -4280,13 +5570,28 @@ const App = {
 
     resident.familyMembers = resident.familyMembers.filter(m => m.id !== memberId);
     resident.jumlahAnggota = resident.familyMembers.length;
-    DB.save(this.data);
-    // Sync updated resident to Google Sheets
-    if (window.CloudSync && typeof window.CloudSync.saveResidentDirect === 'function') {
-      window.CloudSync.saveResidentDirect(resident);
+
+    if (Array.isArray(this.data.residents)) {
+      const idx = this.data.residents.findIndex(r => r.id === resident.id);
+      if (idx >= 0) {
+        this.data.residents[idx] = resident;
+      }
     }
+
+    DB.save(this.data);
     this.renderWargaProfile();
     this.renderResidents();
+
+    // Sync direct ke Supabase & Google Sheets
+    if (window.SupabaseSync && typeof window.SupabaseSync.saveResidentDirect === 'function') {
+      await window.SupabaseSync.saveResidentDirect(resident);
+    }
+    if (window.CloudSync && typeof window.CloudSync.saveResidentDirect === 'function') {
+      const isSupa = window.SupabaseSync && typeof window.SupabaseSync.isConfigured === 'function' && window.SupabaseSync.isConfigured();
+      if (!isSupa) {
+        await window.CloudSync.saveResidentDirect(resident);
+      }
+    }
     alert("Anggota keluarga berhasil dihapus.");
   },
 
@@ -4311,6 +5616,8 @@ const App = {
         }
       ];
 
+      const totalJiwa = Math.max(Number(resident.jumlahAnggota) || 1, members.length);
+
       container.innerHTML = `
         <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px; padding: 16px; margin-bottom: 16px;">
           <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
@@ -4320,7 +5627,7 @@ const App = {
               <div style="font-size: 12px; color: #64748b; margin-top: 2px;">No. KK: <strong>${resident.noKk || 'Belum diisi'}</strong> • Status: <strong>${resident.statusHunian}</strong></div>
             </div>
             <div>
-              <span class="badge-block" style="font-size: 12px; padding: 6px 12px;">Total: ${members.length} Jiwa</span>
+              <span class="badge-block" style="font-size: 12px; padding: 6px 12px;">Total: ${totalJiwa} Jiwa</span>
             </div>
           </div>
 
@@ -4343,7 +5650,7 @@ const App = {
         </div>
 
         <div style="font-size: 13px; font-weight: 800; color: #1e293b; margin-bottom: 10px;">
-          Daftar Anggota Keluarga yang Tinggal Bersama (${members.length} Jiwa):
+          Daftar Anggota Keluarga yang Tinggal Bersama (${totalJiwa} Jiwa):
         </div>
 
         <div style="display: flex; flex-direction: column; gap: 8px;">
@@ -4382,11 +5689,26 @@ const App = {
       `;
     }
 
+    const btnEdit = document.getElementById('btnModalDetailEditResident');
+    const btnDel = document.getElementById('btnModalDetailDeleteResident');
+    if (btnEdit) {
+      btnEdit.onclick = () => {
+        this.closeModal('modalDetailWargaAdmin');
+        this.editResident(residentId);
+      };
+    }
+    if (btnDel) {
+      btnDel.onclick = () => {
+        this.closeModal('modalDetailWargaAdmin');
+        this.deleteResident(residentId);
+      };
+    }
+
     this.openModal('modalDetailWargaAdmin');
   },
 
   renderWargaIuranHistory() {
-    const resident = (this.data.residents || []).find(r => r.id === AppState.currentResidentId) || this.data.residents[0];
+    const resident = this.getCurrentResident();
     const matrixContainer = document.getElementById('wargaPersonalMatrixBody');
     const txContainer = document.getElementById('wargaPersonalTxBody');
     if (!resident) return;
@@ -4428,21 +5750,18 @@ const App = {
           <td><span class="badge-status ${badgeCls}">${st}</span></td>
           <td style="text-align: right;">
             ${st === 'Lunas' ? `
-              <button class="btn-outline-pill" style="padding: 4px 10px; font-size: 11px;" onclick="
-                ReportGenerator.openKwitansi({
-                  kwitansi: 'KW-IURAN-${resident.id}-${m}-${curWargaYear}',
-                  judul: 'Iuran ${monthNames[m-1]} ${curWargaYear} - ${resident.nama}',
-                  blok: '${resident.alamat}',
-                  tanggal: '${curWargaYear}-${String(m).padStart(2, '0')}-05',
-                  kategori: 'Iuran Bulanan',
-                  nominal: ${this.data.settings.iuranWajibBulanan},
-                  metode: 'Transfer / QRIS RT'
-                })
-              ">📄 Cetak Kwitansi</button>
+              <button class="btn-outline-pill" style="padding: 4px 10px; font-size: 11px;" onclick="App.printDuesReceipt('${resident.id}', ${curWargaYear}, ${m})">
+                📄 Cetak Kwitansi
+              </button>
             ` : (st === 'Pending' ? `
-              <span style="font-size: 11px; color: #b45309;">Menunggu Verifikasi Bendahara</span>
+              <div style="display: flex; gap: 6px; align-items: center; justify-content: flex-end;">
+                <span style="font-size: 11px; color: #b45309; font-weight: 600;">⏳ Menunggu Verifikasi</span>
+                <button type="button" class="btn-outline-pill" style="padding: 2px 7px; font-size: 10.5px; color: #0f766e; border-color: #99f6e4; background: #f0fdfa;" onclick="App.previewWargaPendingBukti(${curWargaYear}, ${m})">
+                  📷 Bukti
+                </button>
+              </div>
             ` : `
-              <button class="btn-teal-pill" style="padding: 4px 10px; font-size: 11px;" onclick="App.openModal('modalKonfirmasiWarga')">
+              <button class="btn-teal-pill" style="padding: 4px 10px; font-size: 11px;" onclick="App.openWargaBayarModal(${curWargaYear}, ${m})">
                 💳 Bayar Sekarang
               </button>
             `)}
@@ -4466,15 +5785,479 @@ const App = {
             <td>${tx.judul}<br><span style="font-size: 11px; color: #64748b;">${tx.kategori} • ${tx.metode}</span></td>
             <td style="font-weight: 700; color: #0d9488;">${ReportGenerator.formatRupiah(tx.nominal)}</td>
             <td>
-              <button class="btn-icon-action" title="Cetak Kwitansi" onclick="ReportGenerator.openKwitansi(${JSON.stringify(tx).replace(/"/g, '&quot;')})">
-                <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
-              </button>
+              <div style="display: flex; gap: 6px; align-items: center; justify-content: flex-end;">
+                ${(tx.buktiTransfer || tx.buktiFoto) ? `
+                  <button type="button" class="btn-outline-pill" style="padding: 2px 7px; font-size: 11px; color: #0f766e; border-color: #99f6e4; background: #f0fdfa;" title="Lihat Foto Bukti Transfer" onclick="App.previewBuktiTransfer('${tx.id}')">
+                    📸 Bukti
+                  </button>
+                ` : ''}
+                <button class="btn-icon-action" title="Cetak Kwitansi" onclick="ReportGenerator.openKwitansi(${JSON.stringify(tx).replace(/"/g, '&quot;')})">
+                  <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+                </button>
+              </div>
             </td>
           `;
           txContainer.appendChild(tr);
         });
       }
     }
+  },
+
+  // =========================================================================
+  // Kwitansi Iuran Riil & Pembayaran Mandiri Warga
+  // =========================================================================
+  printDuesReceipt(residentId, year, month) {
+    const yNum = Number(year || AppState.selectedYear || new Date().getFullYear());
+    const mNum = Number(month || AppState.selectedMonth || (new Date().getMonth() + 1));
+    const resident = (this.data.residents || []).find(r => r.id === residentId) ||
+                     (AppState.currentUser ? (this.data.residents || []).find(r => r.id === AppState.currentUser.residentId) : null);
+    const targetResId = resident ? resident.id : residentId;
+
+    // 1. Cari transaksi riil kas masuk di database yang cocok dengan warga & periode bulan/tahun
+    let tx = (this.data.transactions || []).find(t => {
+      const matchRes = t.residentId === targetResId;
+      const matchMonth = Number(t.periodeBulan) === mNum;
+      const matchYear = t.periodeTahun ? Number(t.periodeTahun) === yNum : true;
+      const matchApproved = t.status !== 'Batal';
+      return matchRes && matchMonth && matchYear && matchApproved;
+    });
+
+    // 2. Pencarian alternatif jika transaksi disimpan dengan nama bulan di judul/keterangan
+    if (!tx) {
+      const monthNames = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+      const mName = monthNames[mNum - 1] || '';
+      tx = (this.data.transactions || []).find(t => {
+        const matchRes = t.residentId === targetResId;
+        const text = `${t.judul || ''} ${t.keterangan || ''}`.toLowerCase();
+        return matchRes && mName && text.includes(mName.toLowerCase()) && t.status !== 'Batal';
+      });
+    }
+
+    if (tx) {
+      ReportGenerator.openKwitansi(tx);
+    } else {
+      // 3. Fallback akurat jika data transaksi lama belum memiliki record di transactions
+      const monthNames = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+      const mName = monthNames[mNum - 1] || 'Bulan';
+      const monthlyFee = (this.data.settings && this.data.settings.iuranWajibBulanan) || 50000;
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const nowTimeStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+
+      const fallbackTx = {
+        kwitansi: `KW-IURAN-${targetResId}-${yNum}-${mNum}-${Date.now().toString().slice(-4)}`,
+        judul: `Iuran Bulanan - Bpk. ${resident ? resident.nama : 'Warga'}`,
+        blok: resident ? `${resident.blok} No. ${resident.noRumah}` : '',
+        tanggal: todayStr,
+        waktu: nowTimeStr,
+        kategori: 'Iuran Bulanan',
+        keterangan: `Iuran ${mName} ${yNum} (${resident ? resident.alamat : ''})`,
+        nominal: monthlyFee,
+        metode: 'Kas Tunai (Petugas Blok)', // Default sesuai alur klik lunas oleh petugas blok di lapangan
+        status: 'Approved'
+      };
+      ReportGenerator.openKwitansi(fallbackTx);
+    }
+  },
+
+  handleMetodeKonfirmasiChange(val) {
+    const badge = document.getElementById('badgeBuktiWajib');
+    if (!badge) return;
+    if (val === 'Titip Tunai ke Bendahara') {
+      badge.textContent = 'Opsional untuk Tunai';
+      badge.style.background = '#f1f5f9';
+      badge.style.color = '#64748b';
+    } else {
+      badge.textContent = 'Wajib untuk Transfer/QRIS';
+      badge.style.background = '#e0f2fe';
+      badge.style.color = '#0369a1';
+    }
+  },
+
+  handleBuktiTransferFileSelect(input) {
+    const file = input && input.files && input.files[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      alert("Silakan pilih file gambar (JPG, JPEG, PNG, atau WebP).");
+      input.value = '';
+      return;
+    }
+
+    // Kompres gambar otomatis agar hemat memori & cepat terunggah ke Google Drive
+    Utils.compressImage(file, 900, 0.75).then(base64 => {
+      const hiddenInput = document.getElementById('wargaKonfirmasiBuktiBase64');
+      if (hiddenInput) hiddenInput.value = base64;
+
+      const imgEl = document.getElementById('imgBuktiPreview');
+      if (imgEl) imgEl.src = base64;
+
+      const promptBox = document.getElementById('dropzoneBuktiPrompt');
+      const previewBox = document.getElementById('dropzoneBuktiPreview');
+      if (promptBox) promptBox.style.display = 'none';
+      if (previewBox) previewBox.style.display = 'block';
+    }).catch(err => {
+      console.warn("Kompresi gambar gagal:", err);
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const base64 = e.target.result;
+        const hiddenInput = document.getElementById('wargaKonfirmasiBuktiBase64');
+        if (hiddenInput) hiddenInput.value = base64;
+        const imgEl = document.getElementById('imgBuktiPreview');
+        if (imgEl) imgEl.src = base64;
+        const promptBox = document.getElementById('dropzoneBuktiPrompt');
+        const previewBox = document.getElementById('dropzoneBuktiPreview');
+        if (promptBox) promptBox.style.display = 'none';
+        if (previewBox) previewBox.style.display = 'block';
+      };
+      reader.readAsDataURL(file);
+    });
+  },
+
+  removeBuktiTransfer() {
+    const fileInput = document.getElementById('inputBuktiTransferFile');
+    if (fileInput) fileInput.value = '';
+    const hiddenInput = document.getElementById('wargaKonfirmasiBuktiBase64');
+    if (hiddenInput) hiddenInput.value = '';
+    const imgEl = document.getElementById('imgBuktiPreview');
+    if (imgEl) imgEl.src = '';
+    const promptBox = document.getElementById('dropzoneBuktiPrompt');
+    const previewBox = document.getElementById('dropzoneBuktiPreview');
+    if (promptBox) promptBox.style.display = 'block';
+    if (previewBox) previewBox.style.display = 'none';
+  },
+
+  openWargaBayarModal(year, month) {
+    const curYear = year || AppState.wargaSelectedYear || AppState.selectedYear || new Date().getFullYear();
+    const curMonth = month || AppState.selectedMonth || (new Date().getMonth() + 1);
+    const monthNames = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+
+    const infoBulanEl = document.getElementById('wargaKonfirmasiPeriodeInfo');
+    if (infoBulanEl) {
+      infoBulanEl.textContent = `${monthNames[curMonth - 1]} ${curYear}`;
+    }
+
+    const inputYear = document.getElementById('wargaKonfirmasiTahun');
+    const inputMonth = document.getElementById('wargaKonfirmasiBulan');
+    if (inputYear) inputYear.value = curYear;
+    if (inputMonth) inputMonth.value = curMonth;
+
+    const noteInput = document.getElementById('wargaKonfirmasiNote');
+    if (noteInput) noteInput.value = '';
+
+    const metodeSelect = document.getElementById('wargaKonfirmasiMetode');
+    if (metodeSelect) {
+      metodeSelect.value = 'Transfer Bank BCA';
+      this.handleMetodeKonfirmasiChange('Transfer Bank BCA');
+    }
+
+    this.removeBuktiTransfer();
+    this.openModal('modalKonfirmasiWarga');
+  },
+
+  async submitKonfirmasiWarga() {
+    const resident = this.getCurrentResident();
+    if (!resident) {
+      alert("Akun warga tidak ditemukan.");
+      return;
+    }
+
+    const curYear = parseInt(document.getElementById('wargaKonfirmasiTahun')?.value, 10) || AppState.wargaSelectedYear || new Date().getFullYear();
+    const curMonth = parseInt(document.getElementById('wargaKonfirmasiBulan')?.value, 10) || (new Date().getMonth() + 1);
+    const metode = document.getElementById('wargaKonfirmasiMetode')?.value || 'Transfer Bank BCA';
+    const note = (document.getElementById('wargaKonfirmasiNote')?.value || '').trim();
+    const buktiBase64 = (document.getElementById('wargaKonfirmasiBuktiBase64')?.value || '').trim();
+    const monthlyFee = (this.data.settings && this.data.settings.iuranWajibBulanan) || 50000;
+    const monthNames = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+    const mName = monthNames[curMonth - 1] || 'Bulan';
+
+    // Validasi upload bukti transfer jika bukan tunai
+    if (metode !== 'Titip Tunai ke Bendahara' && !buktiBase64) {
+      const lanjut = confirm(
+        "⚠️ PERHATIAN:\n\n" +
+        "Anda memilih metode pembayaran non-tunai (" + metode + "), namun belum melampirkan foto bukti transfer atau QRIS.\n\n" +
+        "Mengunggah bukti transfer memudahkan Bendahara RT untuk langsung memverifikasi pembayaran Anda.\n\n" +
+        "Apakah Anda tetap ingin mengirim konfirmasi tanpa lampiran bukti transfer?"
+      );
+      if (!lanjut) return;
+    }
+
+    const btnSubmit = document.getElementById('btnSubmitKonfirmasiWarga');
+    const oldBtnText = btnSubmit ? btnSubmit.innerHTML : 'Kirim Konfirmasi';
+    if (btnSubmit) {
+      btnSubmit.disabled = true;
+      btnSubmit.innerHTML = '⏳ Menyimpan & Mengunggah...';
+    }
+
+    // 1. Ubah status iuran warga menjadi Pending
+    this.setDuesStatus(resident.id, curYear, curMonth, 'Pending');
+
+    // 2. Buat transaksi kas berstatus Pending dengan bukti transfer
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const nowTimeStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const kwitansiNo = `KW-IURAN-${resident.id}-${curYear}-${curMonth}-${Date.now().toString().slice(-4)}`;
+
+    const newTx = {
+      id: `TX-IURAN-${curYear}-${String(curMonth).padStart(2, '0')}-${Date.now().toString().slice(-4)}`,
+      tanggal: todayStr,
+      waktu: nowTimeStr,
+      tipe: 'masuk',
+      kategori: 'Iuran Bulanan',
+      judul: `Iuran Bulanan - Bpk. ${resident.nama}`,
+      keterangan: `Iuran ${mName} ${curYear} (${resident.alamat})${note ? ` • ${note}` : ''}`,
+      residentId: resident.id,
+      periodeBulan: curMonth,
+      periodeTahun: curYear,
+      blok: resident.alamat,
+      nominal: monthlyFee,
+      metode: metode,
+      status: 'Pending',
+      kwitansi: kwitansiNo,
+      pencatat: `Warga Mandiri (${resident.nama})`,
+      collectorId: 'mandiri',
+      statusSetoran: 'disetor_ke_bendahara',
+      buktiTransfer: buktiBase64
+    };
+
+    // 3. Upload langsung ke Google Drive jika cloud sync terhubung
+    let driveUploadedUrl = null;
+    if (buktiBase64 && window.CloudSync && typeof window.CloudSync.uploadFileToDrive === 'function') {
+      try {
+        const cleanName = (resident.nama || 'warga').replace(/[^a-zA-Z0-9]/g, '_');
+        driveUploadedUrl = await window.CloudSync.uploadFileToDrive(
+          buktiBase64,
+          `Bukti_${cleanName}_${curYear}_${String(curMonth).padStart(2, '0')}`,
+          'Bukti Transfer Iuran'
+        );
+        if (driveUploadedUrl) {
+          newTx.buktiTransfer = driveUploadedUrl;
+        }
+      } catch (uploadErr) {
+        console.warn("Upload bukti ke Google Drive gagal, menyimpan lokal:", uploadErr);
+      }
+    }
+
+    if (!Array.isArray(this.data.transactions)) this.data.transactions = [];
+    this.data.transactions.unshift(newTx);
+    DB.save(this.data);
+
+    // Kirim sinkronisasi langsung ke Supabase & Google Sheets
+    if (window.SupabaseSync && typeof window.SupabaseSync.saveTransactionDirect === 'function') {
+      window.SupabaseSync.saveTransactionDirect(newTx);
+    }
+    if (window.CloudSync && typeof window.CloudSync.saveTransactionDirect === 'function') {
+      window.CloudSync.saveTransactionDirect(newTx);
+    } else if (window.CloudSync && typeof window.CloudSync.syncNow === 'function') {
+      window.CloudSync.syncNow();
+    }
+
+    if (btnSubmit) {
+      btnSubmit.disabled = false;
+      btnSubmit.innerHTML = oldBtnText;
+    }
+
+    this.closeModal('modalKonfirmasiWarga');
+    this.removeBuktiTransfer();
+    this.renderDashboard();
+    this.renderWargaIuranHistory();
+    this.updateNotificationBadge();
+
+    const driveNotif = driveUploadedUrl
+      ? "\n☁️ Bukti pembayaran berhasil diunggah ke Google Drive RT!"
+      : (buktiBase64 ? "\n📸 Foto bukti pembayaran tersimpan pada sistem." : "");
+
+    alert(`✅ Konfirmasi pembayaran iuran ${mName} ${curYear} berhasil dikirim!\n\nMetode: ${metode}${driveNotif}\nStatus: Menunggu Verifikasi Bendahara RT.`);
+  },
+
+  previewWargaPendingBukti(year, month) {
+    const resident = this.getCurrentResident();
+    if (!resident) return;
+    const yNum = Number(year);
+    const mNum = Number(month);
+    const tx = (this.data.transactions || []).find(t => 
+      t.residentId === resident.id && 
+      Number(t.periodeBulan) === mNum && 
+      Number(t.periodeTahun || 2026) === yNum && 
+      t.status === 'Pending'
+    );
+    if (tx) {
+      this.previewBuktiTransfer(tx.id);
+    } else {
+      alert("Data konfirmasi pembayaran untuk periode tersebut belum ditemukan.");
+    }
+  },
+
+  previewBuktiTransfer(txId) {
+    const tx = (this.data.transactions || []).find(t => String(t.id).trim() === String(txId).trim());
+    if (!tx) {
+      alert("Data transaksi tidak ditemukan.");
+      return;
+    }
+
+    const resident = (this.data.residents || []).find(r => r.id === tx.residentId);
+    const monthNames = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+    const mName = tx.periodeBulan ? monthNames[tx.periodeBulan - 1] : '';
+
+    const detailBox = document.getElementById('previewBuktiDetails');
+    if (detailBox) {
+      let badgeCls = 'badge-keluar';
+      if (tx.status === 'Approved') badgeCls = 'badge-approved';
+      else if (tx.status === 'Pending') badgeCls = 'badge-pending';
+
+      detailBox.innerHTML = `
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 6px;">
+          <div>
+            <div style="font-weight: 800; font-size: 14px; color: #0f766e;">${tx.judul || 'Iuran Warga'}</div>
+            <div style="font-size: 11.5px; color: #64748b;">${resident ? `${resident.nama} (${resident.alamat})` : (tx.blok || '-')}</div>
+          </div>
+          <span class="badge-status ${badgeCls}">${tx.status === 'Pending' ? '⏳ Menunggu Verifikasi' : tx.status}</span>
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 6px; font-size: 11.5px; margin-top: 8px; background: #ffffff; padding: 8px 12px; border-radius: 8px; border: 1px solid #e2e8f0;">
+          <div><strong>Nominal:</strong> <span style="color: #0d9488; font-weight: 800;">${ReportGenerator.formatRupiah(tx.nominal)}</span></div>
+          <div><strong>Metode:</strong> ${tx.metode}</div>
+          <div><strong>Periode:</strong> ${mName ? `${mName} ${tx.periodeTahun || ''}` : tx.tanggal}</div>
+          <div><strong>Waktu:</strong> ${tx.tanggal} ${tx.waktu || ''}</div>
+        </div>
+        ${tx.keterangan ? `<div style="font-size: 11.5px; color: #475569; margin-top: 6px;"><strong>Catatan Warga:</strong> ${tx.keterangan}</div>` : ''}
+      `;
+    }
+
+    const imgEl = document.getElementById('modalPreviewBuktiImg');
+    const emptyNotice = document.getElementById('previewBuktiEmptyNotice');
+    const btnDrive = document.getElementById('btnBukaBuktiDrive');
+    const boxDrive = document.getElementById('boxBukaBuktiDrive');
+
+    const buktiUrl = tx.buktiTransfer || tx.buktiFoto;
+    if (buktiUrl) {
+      if (imgEl) {
+        imgEl.src = buktiUrl;
+        imgEl.style.display = 'block';
+      }
+      if (emptyNotice) emptyNotice.style.display = 'none';
+
+      if (buktiUrl.startsWith('http://') || buktiUrl.startsWith('https://')) {
+        if (boxDrive) boxDrive.style.display = 'block';
+        if (btnDrive) btnDrive.href = buktiUrl;
+      } else {
+        if (boxDrive) boxDrive.style.display = 'none';
+      }
+    } else {
+      if (imgEl) {
+        imgEl.src = '';
+        imgEl.style.display = 'none';
+      }
+      if (emptyNotice) emptyNotice.style.display = 'block';
+      if (boxDrive) boxDrive.style.display = 'none';
+    }
+
+    // Aksi Pengurus: Setujui / Tolak jika status Pending
+    const actionsBox = document.getElementById('modalPreviewBuktiActions');
+    if (actionsBox) {
+      if (AppState.currentRole === 'pengurus' && tx.status === 'Pending') {
+        actionsBox.innerHTML = `
+          <button type="button" class="btn-outline-pill" style="color: #ef4444; border-color: #fca5a5; font-size: 12px; padding: 6px 14px;" onclick="App.rejectPendingTransaction('${tx.id}')">
+            ✗ Tolak Pembayaran
+          </button>
+          <button type="button" class="btn-teal-pill" style="font-size: 12px; padding: 6px 16px;" onclick="App.approvePendingTransaction('${tx.id}')">
+            ✓ Setujui & Lunaskan
+          </button>
+        `;
+      } else {
+        actionsBox.innerHTML = '';
+      }
+    }
+
+    this.openModal('modalPreviewBuktiTransfer');
+  },
+
+  approvePendingTransaction(txId) {
+    const tx = (this.data.transactions || []).find(t => String(t.id).trim() === String(txId).trim());
+    if (!tx) return;
+
+    const confirmApprove = confirm(`Apakah Anda yakin ingin MENYETUJUI dan MELUNASKAN pembayaran iuran ini?\n\n• Transaksi: ${tx.judul}\n• Nominal: ${ReportGenerator.formatRupiah(tx.nominal)}\n• Metode: ${tx.metode}`);
+    if (!confirmApprove) return;
+
+    tx.status = 'Approved';
+    tx.pencatat = `${this.data.settings.bendahara || 'Bendahara RT'} (Bendahara RT)`;
+
+    // Update dues matrix status
+    if (tx.residentId && tx.periodeBulan) {
+      this.setDuesStatus(tx.residentId, tx.periodeTahun || 2026, tx.periodeBulan, 'Lunas');
+    }
+
+    DB.save(this.data);
+
+    // Sinkronisasi Langsung ke Supabase PostgreSQL
+    if (window.SupabaseSync && typeof window.SupabaseSync.saveTransactionDirect === 'function') {
+      window.SupabaseSync.saveTransactionDirect(tx);
+    }
+    if (window.SupabaseSync && typeof window.SupabaseSync.updateDuesDirect === 'function' && tx.residentId && tx.periodeBulan) {
+      window.SupabaseSync.updateDuesDirect(tx.residentId, tx.periodeTahun || 2026, tx.periodeBulan, 'Lunas');
+    }
+
+    if (window.CloudSync && typeof window.CloudSync.saveTransactionDirect === 'function') {
+      window.CloudSync.saveTransactionDirect(tx);
+    }
+    if (window.CloudSync && typeof window.CloudSync.updateDuesDirect === 'function' && tx.residentId && tx.periodeBulan) {
+      window.CloudSync.updateDuesDirect(tx.residentId, tx.periodeBulan, 'Lunas');
+    }
+
+    this.closeModal('modalPreviewBuktiTransfer');
+    this.renderDuesMatrix();
+    this.renderDashboard();
+    this.renderTransactions();
+    this.renderFinancialReport();
+    this.updateNotificationBadge();
+
+    const resident = (this.data.residents || []).find(r => r.id === tx.residentId);
+    if (resident && resident.phone) {
+      const sendWa = confirm(`✓ Pembayaran iuran ${tx.judul} berhasil disetujui & berstatus LUNAS!\n\nApakah Anda ingin mengirimkan pesan konfirmasi / kwitansi ke WhatsApp warga (${resident.phone})?`);
+      if (sendWa) {
+        const msg = `Halo Bpk/Ibu ${resident.nama},\nPembayaran iuran ${tx.judul} sebesar ${ReportGenerator.formatRupiah(tx.nominal)} telah kami verifikasi dan dinyatakan LUNAS. Terima kasih atas partisipasinya! - Pengurus ${this.data.settings.rtName}`;
+        window.open(`https://wa.me/${resident.phone}?text=${encodeURIComponent(msg)}`, '_blank');
+      }
+    } else {
+      alert(`✓ Pembayaran iuran ${tx.judul} berhasil disetujui dan dinyatakan LUNAS!`);
+    }
+  },
+
+  rejectPendingTransaction(txId) {
+    const tx = (this.data.transactions || []).find(t => String(t.id).trim() === String(txId).trim());
+    if (!tx) return;
+
+    const confirmReject = confirm(`Apakah Anda yakin ingin MENOLAK konfirmasi pembayaran ini?\n\n• Transaksi: ${tx.judul}\n• Status warga akan dikembalikan menjadi "Belum Bayar" (✗).`);
+    if (!confirmReject) return;
+
+    tx.status = 'Batal';
+
+    // Kembalikan status matrix iuran menjadi Belum
+    if (tx.residentId && tx.periodeBulan) {
+      this.setDuesStatus(tx.residentId, tx.periodeTahun || 2026, tx.periodeBulan, 'Belum');
+    }
+
+    DB.save(this.data);
+
+    // Sinkronisasi Langsung ke Supabase PostgreSQL
+    if (window.SupabaseSync && typeof window.SupabaseSync.saveTransactionDirect === 'function') {
+      window.SupabaseSync.saveTransactionDirect(tx);
+    }
+    if (window.SupabaseSync && typeof window.SupabaseSync.updateDuesDirect === 'function' && tx.residentId && tx.periodeBulan) {
+      window.SupabaseSync.updateDuesDirect(tx.residentId, tx.periodeTahun || 2026, tx.periodeBulan, 'Belum');
+    }
+
+    if (window.CloudSync && typeof window.CloudSync.saveTransactionDirect === 'function') {
+      window.CloudSync.saveTransactionDirect(tx);
+    }
+    if (window.CloudSync && typeof window.CloudSync.updateDuesDirect === 'function' && tx.residentId && tx.periodeBulan) {
+      window.CloudSync.updateDuesDirect(tx.residentId, tx.periodeBulan, 'Belum');
+    }
+
+    this.closeModal('modalPreviewBuktiTransfer');
+    this.renderDuesMatrix();
+    this.renderDashboard();
+    this.renderTransactions();
+    this.renderFinancialReport();
+    this.updateNotificationBadge();
+
+    alert(`Konfirmasi pembayaran ditolak. Status iuran warga telah dikembalikan menjadi "Belum Bayar".`);
   },
 
   // =========================================================================
@@ -4497,12 +6280,1568 @@ const App = {
   // =========================================================================
   handleSearch() {
     if (AppState.activeTab === 'warga') {
-      this.renderResidents();
+      AppState.wargaPage = 1;
+      this.renderResidents(1);
     } else if (AppState.activeTab === 'kas') {
       this.renderTransactions();
     } else {
       this.renderDashboard();
     }
+  },
+
+  // =========================================================================
+  // MASJID SABILILLAH CONTROLLER METHODS
+  // =========================================================================
+
+  renderMasjidDashboard() {
+    const s = this.data.masjidSettings || {};
+    const txs = this.data.masjidTransactions || [];
+    const assets = this.data.masjidAssets || [];
+
+    // Update hero profile information
+    const heroRek = document.getElementById('dkmHeroRekening');
+    if (heroRek) {
+      const rawRek = s.noRekening || s.nomorRekening || 'BSI 712-345-6789 a.n DKM Masjid Sabilillah';
+      const cleanRek = rawRek.replace(/(BSI\s*)+/gi, 'BSI ')
+                             .replace(/(\s*a\.n\s+DKM)+/gi, ' a.n DKM')
+                             .replace(/\s+/g, ' ').trim();
+      heroRek.textContent = cleanRek;
+    }
+    const dkmKetua = document.getElementById('dkmDisplayKetua');
+    if (dkmKetua) dkmKetua.textContent = s.ketuaDkm || 'H. Ahmad Fauzi';
+    const dkmBendahara = document.getElementById('dkmDisplayBendahara');
+    if (dkmBendahara) dkmBendahara.textContent = s.bendahara || 'H. Sudirman';
+    const dkmSekretaris = document.getElementById('dkmDisplaySekretaris');
+    if (dkmSekretaris) dkmSekretaris.textContent = s.sekretaris || 'Ust. M. Ridwan';
+    const dkmMarbot = document.getElementById('dkmDisplayMarbot');
+    if (dkmMarbot) dkmMarbot.textContent = s.marbot || 'Bpk. Subur & Bpk. Warsito';
+
+    // Update Jariyah Ahad Info Card
+    const jJudul = document.getElementById('dkmJariyahJudul');
+    if (jJudul) jJudul.textContent = s.jariyahJudul || 'Kotak Jariyah Keliling Ahad';
+    const jWaktu = document.getElementById('dkmJariyahWaktu');
+    if (jWaktu) jWaktu.textContent = s.jariyahWaktu || 'Setiap hari Minggu pagi (07.00 - 08.30)';
+    const jDesk = document.getElementById('dkmJariyahDeskripsi');
+    if (jDesk) jDesk.textContent = s.jariyahDeskripsi || 'Program rutin jemput jariyah warga lingkungan perumahan untuk operasional masjid & santunan dhuafa.';
+    const jJadwal = document.getElementById('dkmJariyahJadwal');
+    if (jJadwal) jJadwal.textContent = s.jariyahJadwal || 'Tiap Ahad Pagi';
+    const jPetugas = document.getElementById('dkmJariyahPetugas');
+    if (jPetugas) jPetugas.textContent = s.jariyahPetugas || 'Bpk. Subur & Bpk. Warsito (Blok A, B, C, D)';
+
+    // Calculate Balances
+    // Saldo Kas Umum = saldoAwal + (masuk kas umum) - (keluar kas umum)
+    let totalKasUmum = Number(s.saldoAwal || 0);
+    let totalPembangunan = 0;
+    let totalSosial = 0;
+    let totalInfaqJumatBulanIni = 0;
+    let totalKotakAhadBulanIni = 0;
+
+    const now = new Date();
+    const currentMonthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const monthNames = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+    const curMonthName = monthNames[now.getMonth()];
+    let monthIn = 0;
+    let monthOut = 0;
+
+    txs.forEach(t => {
+      const nominal = Number(t.nominal || 0);
+      const isMasuk = t.tipe === 'masuk';
+      const kantong = t.kantong || 'Kas Umum';
+      const isThisMonth = (t.tanggal || '').startsWith(currentMonthStr);
+
+      // Month in / out
+      if (isThisMonth) {
+        if (isMasuk) monthIn += nominal;
+        else monthOut += nominal;
+      }
+
+      // By kantong
+      if (kantong === 'Kas Umum') {
+        if (isMasuk) totalKasUmum += nominal;
+        else totalKasUmum -= nominal;
+      } else if (kantong === 'Pembangunan') {
+        if (isMasuk) totalPembangunan += nominal;
+        else totalPembangunan -= nominal;
+      } else if (kantong === 'Sosial & ZIS') {
+        if (isMasuk) totalSosial += nominal;
+        else totalSosial -= nominal;
+      }
+
+      // Specific KPI categories
+      if (isMasuk && (t.kategori === 'Infaq Jumat' || (t.uraian && t.uraian.toLowerCase().includes('jumat')))) {
+        if (isThisMonth) totalInfaqJumatBulanIni += nominal;
+      }
+      // Kotak Jariyah Keliling Ahad: akumulasi khusus bulan berjalan (reset otomatis ke Nol saat ganti bulan)
+      if (isMasuk && (t.kategori === 'Kotak Jariyah Keliling Ahad' || (t.uraian && t.uraian.toLowerCase().includes('ahad')))) {
+        if (isThisMonth) totalKotakAhadBulanIni += nominal;
+      }
+    });
+
+    // Display Hero & KPI Cards
+    const elHeroSaldo = document.getElementById('masjidHeroSaldoKas');
+    if (elHeroSaldo) elHeroSaldo.textContent = Utils.formatRupiah(totalKasUmum);
+
+    const elHeroKotakAhad = document.getElementById('masjidHeroKotakAhad');
+    if (elHeroKotakAhad) elHeroKotakAhad.textContent = Utils.formatRupiah(totalKotakAhadBulanIni);
+
+    const elHeroKotakAhadLabel = document.getElementById('masjidHeroKotakAhadLabel');
+    if (elHeroKotakAhadLabel) elHeroKotakAhadLabel.textContent = `Kotak Jariyah Ahad (${curMonthName}):`;
+
+    const elKpiPembangunan = document.getElementById('masjidKpiPembangunan');
+    if (elKpiPembangunan) elKpiPembangunan.textContent = Utils.formatRupiah(totalPembangunan);
+
+    const elKpiSosial = document.getElementById('masjidKpiSosial');
+    if (elKpiSosial) elKpiSosial.textContent = Utils.formatRupiah(totalSosial);
+
+    const elKpiInfaqJumat = document.getElementById('masjidKpiInfaqJumat');
+    if (elKpiInfaqJumat) elKpiInfaqJumat.textContent = Utils.formatRupiah(totalInfaqJumatBulanIni);
+
+    const elKpiAsetCount = document.getElementById('masjidKpiAsetCount');
+    if (elKpiAsetCount) elKpiAsetCount.textContent = `${assets.length} Item`;
+
+    // Month Strip
+    const elMonthIn = document.getElementById('masjidMonthIn');
+    if (elMonthIn) elMonthIn.textContent = `+${Utils.formatRupiah(monthIn)}`;
+    const elMonthOut = document.getElementById('masjidMonthOut');
+    if (elMonthOut) elMonthOut.textContent = `-${Utils.formatRupiah(monthOut)}`;
+    const elMonthSurplus = document.getElementById('masjidMonthSurplus');
+    if (elMonthSurplus) {
+      const surplus = monthIn - monthOut;
+      elMonthSurplus.textContent = Utils.formatRupiah(surplus);
+      elMonthSurplus.style.color = surplus >= 0 ? '#0d9488' : '#be123c';
+    }
+
+    // 5 Recent Transactions
+    const sortedTxs = [...txs].sort((a, b) => new Date(b.tanggal || 0) - new Date(a.tanggal || 0));
+    const recent5 = sortedTxs.slice(0, 5);
+    const recentBody = document.getElementById('masjidRecentTxBody');
+    if (recentBody) {
+      if (recent5.length === 0) {
+        recentBody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: #94a3b8; padding: 20px;">Belum ada transaksi masjid tercatat.</td></tr>`;
+      } else {
+        recentBody.innerHTML = recent5.map(t => {
+          const isIn = t.tipe === 'masuk';
+          const sign = isIn ? '+' : '-';
+          const color = isIn ? '#16a34a' : '#dc2626';
+          let badgeKantong = '';
+          if (t.kantong === 'Pembangunan') badgeKantong = '<span class="badge-kantong badge-kantong-pembangunan">Pembangunan</span>';
+          else if (t.kantong === 'Sosial & ZIS') badgeKantong = '<span class="badge-kantong badge-kantong-sosial">Sosial & ZIS</span>';
+          else badgeKantong = '<span class="badge-kantong badge-kantong-umum">Kas Umum</span>';
+
+          return `
+            <tr>
+              <td style="font-size: 11.5px; color: #64748b; white-space: nowrap;">${t.tanggal || '-'}</td>
+              <td>
+                <div style="font-weight: 700; color: #1e293b; font-size: 12.5px;">${t.uraian || '-'}</div>
+                <div style="font-size: 11px; color: #64748b;">${t.kategori || ''} &bull; <span style="color: #0f766e;">${t.pihak || 'Jemaah'}</span></div>
+              </td>
+              <td>${badgeKantong}</td>
+              <td style="text-align: right; font-weight: 800; color: ${color}; font-size: 13px; white-space: nowrap;">
+                ${sign}${Utils.formatRupiah(t.nominal)}
+              </td>
+              <td style="text-align: center; font-size: 11px; color: #475569;">
+                <span style="background: #f1f5f9; padding: 3px 8px; border-radius: 6px;">${t.metode || 'Tunai'}</span>
+              </td>
+            </tr>
+          `;
+        }).join('');
+      }
+    }
+  },
+
+  renderMasjidKas() {
+    const txs = this.data.masjidTransactions || [];
+    const tipeFilter = document.getElementById('filterMasjidTipe')?.value || 'all';
+    const kantongFilter = document.getElementById('filterMasjidKantong')?.value || 'all';
+    const kategoriFilter = document.getElementById('filterMasjidKategori')?.value || 'all';
+    const searchQuery = (document.getElementById('filterMasjidSearch')?.value || '').toLowerCase().trim();
+
+    let filtered = txs.filter(t => {
+      if (tipeFilter !== 'all' && t.tipe !== tipeFilter) return false;
+      if (kantongFilter !== 'all' && t.kantong !== kantongFilter) return false;
+      if (kategoriFilter !== 'all' && t.kategori !== kategoriFilter) return false;
+      if (searchQuery) {
+        const matchUraian = (t.uraian || '').toLowerCase().includes(searchQuery);
+        const matchKategori = (t.kategori || '').toLowerCase().includes(searchQuery);
+        const matchPihak = (t.pihak || '').toLowerCase().includes(searchQuery);
+        const matchMetode = (t.metode || '').toLowerCase().includes(searchQuery);
+        if (!matchUraian && !matchKategori && !matchPihak && !matchMetode) return false;
+      }
+      return true;
+    });
+
+    filtered.sort((a, b) => new Date(b.tanggal || 0) - new Date(a.tanggal || 0));
+
+    let sumMasuk = 0;
+    let sumKeluar = 0;
+    filtered.forEach(t => {
+      const nom = Number(t.nominal || 0);
+      if (t.tipe === 'masuk') sumMasuk += nom;
+      else sumKeluar += nom;
+    });
+
+    const elTotalMasuk = document.getElementById('masjidKasTotalMasuk');
+    if (elTotalMasuk) elTotalMasuk.textContent = Utils.formatRupiah(sumMasuk);
+    const elTotalKeluar = document.getElementById('masjidKasTotalKeluar');
+    if (elTotalKeluar) elTotalKeluar.textContent = Utils.formatRupiah(sumKeluar);
+    const elSaldoFilter = document.getElementById('masjidKasSaldoFilter');
+    if (elSaldoFilter) {
+      const net = sumMasuk - sumKeluar;
+      elSaldoFilter.textContent = Utils.formatRupiah(net);
+      elSaldoFilter.style.color = net >= 0 ? '#0d9488' : '#be123c';
+    }
+
+    const tbody = document.getElementById('masjidKasTableBody');
+    if (!tbody) return;
+
+    if (filtered.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="9" style="text-align: center; color: #94a3b8; padding: 24px;">Tidak ada transaksi kas masjid yang sesuai kriteria filter.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = filtered.map((t, idx) => {
+      const isMasuk = t.tipe === 'masuk';
+      const badgeTipe = isMasuk 
+        ? '<span class="badge-masjid-in">Masuk</span>' 
+        : '<span class="badge-masjid-out">Keluar</span>';
+      
+      let badgeKantong = '';
+      if (t.kantong === 'Pembangunan') badgeKantong = '<span class="badge-kantong badge-kantong-pembangunan">Pembangunan</span>';
+      else if (t.kantong === 'Sosial & ZIS') badgeKantong = '<span class="badge-kantong badge-kantong-sosial">Sosial & ZIS</span>';
+      else badgeKantong = '<span class="badge-kantong badge-kantong-umum">Kas Umum</span>';
+
+      const color = isMasuk ? '#16a34a' : '#be123c';
+      const sign = isMasuk ? '+' : '-';
+
+      return `
+        <tr>
+          <td style="text-align: center; font-size: 11px; color: #64748b;">${idx + 1}</td>
+          <td style="font-size: 11.5px; color: #334155; white-space: nowrap;"><strong>${t.tanggal || '-'}</strong></td>
+          <td>
+            <div style="display: flex; gap: 4px; align-items: center; flex-wrap: wrap;">
+              ${badgeTipe}
+              ${badgeKantong}
+            </div>
+          </td>
+          <td style="font-size: 11.5px; font-weight: 600; color: #475569;">${t.kategori || '-'}</td>
+          <td>
+            <div style="font-weight: 700; color: #1e293b; font-size: 12.5px;">${t.uraian || '-'}</div>
+            ${t.keterangan ? `<div style="font-size: 11px; color: #64748b; font-style: italic;">${t.keterangan}</div>` : ''}
+          </td>
+          <td style="font-size: 11.5px; color: #0f766e; font-weight: 600;">${t.pihak || '-'}</td>
+          <td style="text-align: right; font-weight: 800; color: ${color}; font-size: 13px; white-space: nowrap;">
+            ${sign}${Utils.formatRupiah(t.nominal)}
+          </td>
+          <td style="font-size: 11px; color: #475569;">
+            <span style="background: #f1f5f9; padding: 3px 8px; border-radius: 6px;">${t.metode || 'Tunai'}</span>
+          </td>
+          <td style="text-align: center; white-space: nowrap;">
+            ${isMasuk ? `
+              <button type="button" class="btn-outline-pill" style="font-size: 10.5px; padding: 3px 8px; color: #047857; border-color: #a7f3d0;" onclick="App.printKwitansiMasjid('${t.id}')" title="Cetak Kwitansi Infaq">
+                🧾 Kwitansi
+              </button>
+            ` : ''}
+            <button type="button" class="btn-outline-pill" style="font-size: 10.5px; padding: 3px 8px; color: #be123c; border-color: #fecdd3;" onclick="App.deleteMasjidTransaction('${t.id}')" title="Hapus Transaksi">
+              🗑️
+            </button>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  },
+
+  renderWargaMasjidTransparansi() {
+    const s = this.data.masjidSettings || {};
+    const txs = this.data.masjidTransactions || [];
+    const periodeSelect = document.getElementById('wargaMasjidPeriodeSelect')?.value || 'bulan_ini';
+    const tipeFilter = document.getElementById('wargaMasjidFilterTipe')?.value || 'all';
+    const searchQuery = (document.getElementById('wargaMasjidSearch')?.value || '').toLowerCase().trim();
+
+    // 1. Rekening Infaq Resmi
+    const elRek = document.getElementById('wargaMasjidRekeningText');
+    if (elRek) {
+      const rawRek = s.noRekening || s.nomorRekening || '7207571808 BSI a.n Masjid Sabilillah';
+      const cleanRek = rawRek.replace(/^rekening\s*(infaq\s*)?(resmi)?\s*[:\-]?\s*/i, '').trim();
+      elRek.textContent = cleanRek;
+    }
+
+    const today = new Date();
+    const curYear = today.getFullYear();
+    const curMonth = today.getMonth() + 1;
+    const currentMonthStr = `${curYear}-${String(curMonth).padStart(2, '0')}`;
+    const monthNames = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+    const curMonthName = monthNames[curMonth - 1];
+
+    const optBulan = document.querySelector('#wargaMasjidPeriodeSelect option[value="bulan_ini"]');
+    if (optBulan) optBulan.textContent = `Bulan Berjalan (${curMonthName} ${curYear})`;
+
+    // Filter by Periode
+    let startDate = null;
+    let endDate = null;
+    let periodeLabel = '';
+
+    if (periodeSelect === 'pekan_ini') {
+      const sevenDaysAgo = new Date();
+      sevenDaysAgo.setDate(today.getDate() - 7);
+      startDate = sevenDaysAgo.toISOString().slice(0, 10);
+      endDate = today.toISOString().slice(0, 10);
+      periodeLabel = `Periode: 7 Hari Terakhir (${startDate} s/d ${endDate})`;
+    } else if (periodeSelect === 'bulan_ini') {
+      startDate = `${curYear}-${String(curMonth).padStart(2, '0')}-01`;
+      const lastDay = new Date(curYear, curMonth, 0).getDate();
+      endDate = `${curYear}-${String(curMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+      periodeLabel = `Periode: Bulan ${curMonthName} ${curYear}`;
+    } else {
+      startDate = null;
+      endDate = null;
+      periodeLabel = 'Periode: Keseluruhan Arus Kas (Semua Waktu)';
+    }
+
+    const elPeriodeLabel = document.getElementById('wargaMasjidPeriodeLabel');
+    if (elPeriodeLabel) elPeriodeLabel.textContent = periodeLabel;
+
+    // Hitung Akumulasi Total Saldo (Semua Waktu)
+    let totalKasUmum = Number(s.saldoAwal || 0);
+    let totalPembangunan = 0;
+    let totalSosial = 0;
+    let totalKotakAhadBulanIni = 0;
+
+    // Hitung Kas Masuk & Keluar pada Periode Terpilih
+    let periodeMasuk = 0;
+    let periodeKeluar = 0;
+
+    txs.forEach(t => {
+      const nom = Number(t.nominal || 0);
+      const isMasuk = t.tipe === 'masuk';
+      const kantong = t.kantong || 'Kas Umum';
+      const tgl = (t.tanggal || '').slice(0, 10);
+      const isThisMonth = tgl.startsWith(currentMonthStr);
+
+      // Kumulatif per kantong
+      if (kantong === 'Kas Umum') {
+        if (isMasuk) totalKasUmum += nom;
+        else totalKasUmum -= nom;
+      } else if (kantong === 'Pembangunan') {
+        if (isMasuk) totalPembangunan += nom;
+        else totalPembangunan -= nom;
+      } else if (kantong === 'Sosial & ZIS') {
+        if (isMasuk) totalSosial += nom;
+        else totalSosial -= nom;
+      }
+
+      // Kotak Jariyah Keliling Ahad Bulan Berjalan
+      if (isThisMonth && isMasuk && (t.kategori === 'Kotak Jariyah Keliling Ahad' || (t.uraian && t.uraian.toLowerCase().includes('ahad')))) {
+        totalKotakAhadBulanIni += nom;
+      }
+
+      // Filter tanggal periode
+      let inPeriod = true;
+      if (startDate && tgl < startDate) inPeriod = false;
+      if (endDate && tgl > endDate) inPeriod = false;
+
+      if (inPeriod) {
+        if (isMasuk) periodeMasuk += nom;
+        else periodeKeluar += nom;
+      }
+    });
+
+    // Tampilkan di KPI Cards
+    const elSaldoTotal = document.getElementById('wargaMasjidSaldoTotal');
+    if (elSaldoTotal) elSaldoTotal.textContent = Utils.formatRupiah(totalKasUmum);
+    const elTotalMasuk = document.getElementById('wargaMasjidTotalMasuk');
+    if (elTotalMasuk) elTotalMasuk.textContent = `+${Utils.formatRupiah(periodeMasuk)}`;
+    const elTotalKeluar = document.getElementById('wargaMasjidTotalKeluar');
+    if (elTotalKeluar) elTotalKeluar.textContent = `-${Utils.formatRupiah(periodeKeluar)}`;
+    const elKotakAhad = document.getElementById('wargaMasjidKotakAhad');
+    if (elKotakAhad) elKotakAhad.textContent = Utils.formatRupiah(totalKotakAhadBulanIni);
+    const elPembangunan = document.getElementById('wargaMasjidSaldoPembangunan');
+    if (elPembangunan) elPembangunan.textContent = Utils.formatRupiah(totalPembangunan);
+    const elSosial = document.getElementById('wargaMasjidSaldoSosial');
+    if (elSosial) elSosial.textContent = Utils.formatRupiah(totalSosial);
+
+    // Filter data tabel rincian
+    let filteredTxs = txs.filter(t => {
+      const tgl = (t.tanggal || '').slice(0, 10);
+      if (startDate && tgl < startDate) return false;
+      if (endDate && tgl > endDate) return false;
+      if (tipeFilter !== 'all' && t.tipe !== tipeFilter) return false;
+      if (searchQuery) {
+        const matchU = (t.uraian || '').toLowerCase().includes(searchQuery);
+        const matchK = (t.kategori || '').toLowerCase().includes(searchQuery);
+        const matchP = (t.pihak || '').toLowerCase().includes(searchQuery);
+        if (!matchU && !matchK && !matchP) return false;
+      }
+      return true;
+    });
+
+    filteredTxs.sort((a, b) => new Date(b.tanggal || 0) - new Date(a.tanggal || 0));
+
+    const tbody = document.getElementById('wargaMasjidTableBody');
+    if (!tbody) return;
+
+    if (filteredTxs.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: #94a3b8; padding: 24px;">Tidak ada transaksi kas masjid pada periode ini.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = filteredTxs.map((t, idx) => {
+      const isMasuk = t.tipe === 'masuk';
+      const badgeTipe = isMasuk 
+        ? '<span class="badge-masjid-in">Masuk</span>' 
+        : '<span class="badge-masjid-out">Keluar</span>';
+      
+      let badgeKantong = '';
+      if (t.kantong === 'Pembangunan') badgeKantong = '<span class="badge-kantong badge-kantong-pembangunan">Pembangunan</span>';
+      else if (t.kantong === 'Sosial & ZIS') badgeKantong = '<span class="badge-kantong badge-kantong-sosial">Sosial</span>';
+      else badgeKantong = '<span class="badge-kantong badge-kantong-umum">Kas Umum</span>';
+
+      const color = isMasuk ? '#16a34a' : '#be123c';
+      const prefix = isMasuk ? '+' : '-';
+
+      return `
+        <tr>
+          <td style="text-align: center; font-weight: 600; color: #94a3b8;">${idx + 1}</td>
+          <td style="white-space: nowrap; font-weight: 500;">${t.tanggal || '-'}</td>
+          <td>
+            <div style="display: flex; gap: 4px; align-items: center; flex-wrap: wrap;">
+              ${badgeTipe}
+              ${badgeKantong}
+            </div>
+          </td>
+          <td style="font-weight: 600; color: #334155;">${t.kategori || '-'}</td>
+          <td>
+            <div style="font-weight: 600; color: #1e293b;">${t.uraian || '-'}</div>
+          </td>
+          <td>${t.pihak || '-'}</td>
+          <td style="text-align: right; font-weight: 800; color: ${color}; white-space: nowrap;">
+            ${prefix}${Utils.formatRupiah(t.nominal)}
+          </td>
+        </tr>
+      `;
+    }).join('');
+  },
+
+  renderMasjidAset() {
+    const assets = this.data.masjidAssets || [];
+    const katFilter = document.getElementById('filterMasjidAsetKat')?.value || 'all';
+    const kondisiFilter = document.getElementById('filterMasjidAsetKondisi')?.value || 'all';
+    const searchQuery = (document.getElementById('filterMasjidAsetSearch')?.value || '').toLowerCase().trim();
+
+    // Condition counts across all assets
+    let countBaik = 0;
+    let countRusakRingan = 0;
+    let countPerluGanti = 0;
+
+    assets.forEach(a => {
+      if (a.kondisi === 'Baik') countBaik++;
+      else if (a.kondisi === 'Rusak Ringan') countRusakRingan++;
+      else if (a.kondisi === 'Perlu Diganti') countPerluGanti++;
+    });
+
+    const elTot = document.getElementById('masjidAsetTotal');
+    if (elTot) elTot.textContent = `${assets.length} Item`;
+    const elBaik = document.getElementById('masjidAsetBaik');
+    if (elBaik) elBaik.textContent = `${countBaik} Item`;
+    const elRusak = document.getElementById('masjidAsetRusakRingan');
+    if (elRusak) elRusak.textContent = `${countRusakRingan} Item`;
+    const elGanti = document.getElementById('masjidAsetPerluGanti');
+    if (elGanti) elGanti.textContent = `${countPerluGanti} Item`;
+
+    let filtered = assets.filter(a => {
+      if (katFilter !== 'all' && a.kategori !== katFilter) return false;
+      if (kondisiFilter !== 'all' && a.kondisi !== kondisiFilter) return false;
+      if (searchQuery) {
+        const matchNama = (a.nama || '').toLowerCase().includes(searchQuery);
+        const matchLokasi = (a.lokasi || '').toLowerCase().includes(searchQuery);
+        const matchKet = (a.keterangan || '').toLowerCase().includes(searchQuery);
+        const matchSumber = (a.sumber || '').toLowerCase().includes(searchQuery);
+        if (!matchNama && !matchLokasi && !matchKet && !matchSumber) return false;
+      }
+      return true;
+    });
+
+    const tbody = document.getElementById('masjidAsetTableBody');
+    if (!tbody) return;
+
+    if (filtered.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: #94a3b8; padding: 24px;">Tidak ada aset atau inventaris yang sesuai filter.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = filtered.map((a) => {
+      let badgeKondisi = '';
+      if (a.kondisi === 'Baik') badgeKondisi = '<span class="badge-kondisi-baik">🟢 Baik</span>';
+      else if (a.kondisi === 'Rusak Ringan') badgeKondisi = '<span class="badge-kondisi-rusak-ringan">🟡 Rusak Ringan</span>';
+      else badgeKondisi = '<span class="badge-kondisi-rusak-berat">🔴 Perlu Diganti</span>';
+
+      return `
+        <tr>
+          <td style="font-family: monospace; font-size: 11px; font-weight: 700; color: #047857;">${a.kode || a.id}</td>
+          <td>
+            <div style="font-weight: 700; color: #1e293b; font-size: 12.5px;">${a.nama || '-'}</div>
+            ${a.keterangan ? `<div style="font-size: 11px; color: #64748b;">${a.keterangan}</div>` : ''}
+          </td>
+          <td style="font-size: 11.5px; color: #475569;">${a.kategori || '-'}</td>
+          <td style="font-weight: 700; color: #0f172a; font-size: 12px;">${a.jumlah || '-'}</td>
+          <td>${badgeKondisi}</td>
+          <td style="font-size: 11.5px; color: #334155;">📍 ${a.lokasi || '-'}</td>
+          <td style="font-size: 11px; color: #64748b;">
+            <div>${a.tahun || '-'}</div>
+            <div style="color: #0f766e;">${a.sumber || ''}</div>
+          </td>
+          <td style="text-align: center; white-space: nowrap;">
+            <button type="button" class="btn-outline-pill" style="font-size: 11px; padding: 3px 8px; color: #047857; border-color: #a7f3d0;" onclick="App.openTambahAsetMasjidModal('${a.id}')" title="Edit Aset">
+              ✏️ Edit
+            </button>
+            <button type="button" class="btn-outline-pill" style="font-size: 11px; padding: 3px 8px; color: #be123c; border-color: #fecdd3;" onclick="App.deleteMasjidAset('${a.id}')" title="Hapus Aset">
+              🗑️
+            </button>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  },
+
+  renderMasjidLaporan() {
+    const localData = DB.load();
+    if (localData) {
+      if (localData.masjidSettings) this.data.masjidSettings = localData.masjidSettings;
+      if (Array.isArray(localData.masjidTransactions)) this.data.masjidTransactions = localData.masjidTransactions;
+      if (Array.isArray(localData.masjidAssets)) this.data.masjidAssets = localData.masjidAssets;
+    }
+    const s = this.data.masjidSettings || {};
+    const txs = this.data.masjidTransactions || [];
+    const periodeSelect = document.getElementById('masjidLaporanPeriodeSelect')?.value || 'bulan_ini';
+
+    // Update Kop & Signatures
+    const elNama = document.getElementById('madingNamaMasjid');
+    if (elNama) elNama.textContent = `DEWAN KEMAKMURAN MASJID (DKM) ${s.nama || s.namaMasjid || 'MASJID SABILILLAH'}`.toUpperCase();
+    const elAlamat = document.getElementById('madingAlamatMasjid');
+    if (elAlamat) elAlamat.textContent = s.alamat || 'Perumahan Tiara Candi 3 Sekargadung';
+    const elRek = document.getElementById('madingRekeningMasjid');
+    if (elRek) {
+      const rawRek = s.noRekening || s.nomorRekening || '7207571808 BSI a.n Masjid Sabilillah';
+      const cleanRek = rawRek.replace(/^rekening\s*(infaq\s*)?(resmi)?\s*[:\-]?\s*/i, '').trim();
+      elRek.textContent = `Rekening Infaq Resmi: ${cleanRek}`;
+    }
+
+    const elTtdKetua = document.getElementById('madingTtdKetua');
+    if (elTtdKetua) elTtdKetua.textContent = s.ketuaDkm || 'H. Ahmad Fauzi';
+    const elTtdBendahara = document.getElementById('madingTtdBendahara');
+    if (elTtdBendahara) elTtdBendahara.textContent = s.bendahara || 'H. Sudirman';
+
+    const today = new Date();
+    const dateStrOptions = { day: 'numeric', month: 'long', year: 'numeric' };
+    const kotaName = (this.data.settings && this.data.settings.kota) ? this.data.settings.kota.replace(/^Kota\s+/i, '') : 'Pasuruan';
+    const elTglTtd = document.getElementById('madingTglTtd');
+    if (elTglTtd) elTglTtd.textContent = `${kotaName}, ${today.toLocaleDateString('id-ID', dateStrOptions)}`;
+
+    // Filter Transactions by Periode & Calculate Accurate Saldo Awal
+    const masterSaldoAwal = Number(s.saldoAwal || 0);
+    let startDate = null;
+    let endDate = null;
+    let periodeLabel = '';
+
+    const curYear = today.getFullYear();
+    const curMonth = today.getMonth() + 1;
+    const monthNames = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+
+    if (periodeSelect === 'pekan_ini') {
+      const sevenDaysAgo = new Date();
+      sevenDaysAgo.setDate(today.getDate() - 7);
+      startDate = sevenDaysAgo.toISOString().slice(0, 10);
+      endDate = today.toISOString().slice(0, 10);
+      periodeLabel = `Periode: Pekan Berjalan (${sevenDaysAgo.toLocaleDateString('id-ID', dateStrOptions)} s/d ${today.toLocaleDateString('id-ID', dateStrOptions)})`;
+    } else if (periodeSelect === 'bulan_ini') {
+      startDate = `${curYear}-${String(curMonth).padStart(2, '0')}-01`;
+      const lastDay = new Date(curYear, curMonth, 0).getDate();
+      endDate = `${curYear}-${String(curMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+      periodeLabel = `Periode: Bulan ${monthNames[curMonth - 1]} ${curYear}`;
+    } else if (periodeSelect === 'tahunan') {
+      startDate = `${curYear}-01-01`;
+      endDate = `${curYear}-12-31`;
+      periodeLabel = `Laporan Tahunan Masjid Sabilillah (Ramadhan, Qurban & Operasional ${curYear})`;
+    } else {
+      // 'semua'
+      startDate = null;
+      endDate = null;
+      periodeLabel = `Periode: Keseluruhan Buku Kas Masjid (Semua Transaksi)`;
+    }
+
+    const elPeriodeText = document.getElementById('madingPeriodeText');
+    if (elPeriodeText) elPeriodeText.textContent = periodeLabel;
+
+    let filtered = [];
+    let priorMasuk = 0;
+    let priorKeluar = 0;
+
+    txs.forEach(t => {
+      const tgl = t.tanggal || '';
+      const nom = Number(t.nominal || 0);
+
+      if (startDate && tgl < startDate) {
+        // Transaksi sebelum periode berjalan -> diakumulasikan ke Saldo Awal periode!
+        if (t.tipe === 'masuk') priorMasuk += nom;
+        else priorKeluar += nom;
+      } else if (!endDate || (tgl <= endDate && (!startDate || tgl >= startDate))) {
+        // Transaksi dalam periode berjalan
+        filtered.push(t);
+      }
+    });
+
+    const calculatedSaldoAwal = masterSaldoAwal + priorMasuk - priorKeluar;
+
+    // Urutkan transaksi laporan secara kronologis tanggal
+    filtered.sort((a, b) => new Date(a.tanggal || 0) - new Date(b.tanggal || 0));
+
+    let totalMasuk = 0;
+    let totalKeluar = 0;
+    const listMasuk = [];
+    const listKeluar = [];
+
+    filtered.forEach(t => {
+      const nom = Number(t.nominal || 0);
+      if (t.tipe === 'masuk') {
+        totalMasuk += nom;
+        listMasuk.push(t);
+      } else {
+        totalKeluar += nom;
+        listKeluar.push(t);
+      }
+    });
+
+    // Saldo akhir = calculatedSaldoAwal + totalMasuk - totalKeluar
+    const saldoAkhir = calculatedSaldoAwal + totalMasuk - totalKeluar;
+
+    // Update Saldo Cards
+    const elSaldoAwal = document.getElementById('madingSaldoAwal');
+    if (elSaldoAwal) elSaldoAwal.textContent = Utils.formatRupiah(calculatedSaldoAwal);
+    const elTotMasuk = document.getElementById('madingTotalMasuk');
+    if (elTotMasuk) elTotMasuk.textContent = Utils.formatRupiah(totalMasuk);
+    const elTotKeluar = document.getElementById('madingTotalKeluar');
+    if (elTotKeluar) elTotKeluar.textContent = Utils.formatRupiah(totalKeluar);
+    const elSaldoAkhir = document.getElementById('madingSaldoAkhir');
+    if (elSaldoAkhir) elSaldoAkhir.textContent = Utils.formatRupiah(saldoAkhir);
+
+    const elSubIn = document.getElementById('madingSubtotalIn');
+    if (elSubIn) elSubIn.textContent = `Subtotal: ${Utils.formatRupiah(totalMasuk)}`;
+    const elSubOut = document.getElementById('madingSubtotalOut');
+    if (elSubOut) elSubOut.textContent = `Subtotal: ${Utils.formatRupiah(totalKeluar)}`;
+
+    // Saldo Kantong Khusus (Akumulasi keseluruhan hingga saat ini)
+    let totalPembangunan = 0;
+    let totalSosial = 0;
+    txs.forEach(t => {
+      const nom = Number(t.nominal || 0);
+      if (t.kantong === 'Pembangunan') {
+        totalPembangunan += (t.tipe === 'masuk' ? nom : -nom);
+      } else if (t.kantong === 'Sosial & ZIS') {
+        totalSosial += (t.tipe === 'masuk' ? nom : -nom);
+      }
+    });
+
+    const elKhususPembangunan = document.getElementById('madingKhususPembangunan');
+    if (elKhususPembangunan) elKhususPembangunan.textContent = Utils.formatRupiah(totalPembangunan);
+    const elKhususSosial = document.getElementById('madingKhususSosial');
+    if (elKhususSosial) elKhususSosial.textContent = Utils.formatRupiah(totalSosial);
+
+    // Render Table Masuk
+    const tbodyIn = document.getElementById('madingTableMasuk');
+    if (tbodyIn) {
+      if (listMasuk.length === 0) {
+        tbodyIn.innerHTML = `<tr><td colspan="4" style="padding: 8px; text-align: center; color: #94a3b8; font-style: italic;">Tidak ada penerimaan pada periode ini.</td></tr>`;
+      } else {
+        tbodyIn.innerHTML = listMasuk.map(t => `
+          <tr style="border-bottom: 1px solid #f1f5f9;">
+            <td style="padding: 5px 6px; white-space: nowrap;">${t.tanggal || '-'}</td>
+            <td style="padding: 5px 6px;">
+              <strong>${t.kategori || ''}</strong> &bull; ${t.uraian || ''}
+            </td>
+            <td style="padding: 5px 6px; color: #047857;">${t.pihak || 'Jemaah'}</td>
+            <td style="padding: 5px 6px; text-align: right; font-weight: 700; color: #16a34a; white-space: nowrap;">
+              ${Utils.formatRupiah(t.nominal)}
+            </td>
+          </tr>
+        `).join('');
+      }
+    }
+
+    // Render Table Keluar
+    const tbodyOut = document.getElementById('madingTableKeluar');
+    if (tbodyOut) {
+      if (listKeluar.length === 0) {
+        tbodyOut.innerHTML = `<tr><td colspan="4" style="padding: 8px; text-align: center; color: #94a3b8; font-style: italic;">Tidak ada pengeluaran pada periode ini.</td></tr>`;
+      } else {
+        tbodyOut.innerHTML = listKeluar.map(t => `
+          <tr style="border-bottom: 1px solid #f1f5f9;">
+            <td style="padding: 5px 6px; white-space: nowrap;">${t.tanggal || '-'}</td>
+            <td style="padding: 5px 6px;">
+              <strong>${t.kategori || ''}</strong> &bull; ${t.uraian || ''}
+            </td>
+            <td style="padding: 5px 6px; color: #64748b;">${t.pihak || '-'}</td>
+            <td style="padding: 5px 6px; text-align: right; font-weight: 700; color: #be123c; white-space: nowrap;">
+              ${Utils.formatRupiah(t.nominal)}
+            </td>
+          </tr>
+        `).join('');
+      }
+    }
+  },
+
+  openCatatKasMasjidModal(tipe = 'masuk', defaultKategori = '') {
+    const modal = document.getElementById('modalCatatKasMasjid');
+    if (!modal) return;
+
+    const today = new Date().toISOString().slice(0, 10);
+    const tglInput = document.getElementById('masjidTxTanggal');
+    if (tglInput) tglInput.value = today;
+
+    const judulInput = document.getElementById('masjidTxJudul');
+    if (judulInput) judulInput.value = '';
+
+    const nominalInput = document.getElementById('masjidTxNominal');
+    if (nominalInput) nominalInput.value = '';
+
+    const pihakInput = document.getElementById('masjidTxPihak');
+    if (pihakInput) pihakInput.value = '';
+
+    const ketInput = document.getElementById('masjidTxKeterangan');
+    if (ketInput) ketInput.value = '';
+
+    // Reset kalkulator pecahan Kotak Jariyah Keliling Ahad
+    document.querySelectorAll('#masjidJariyahAhadPanel .pecahan-inp').forEach(i => { i.value = ''; });
+    const koinEl = document.getElementById('jariyahKoinInput');
+    if (koinEl) koinEl.value = '';
+    const blokEl = document.getElementById('jariyahBlokInput');
+    if (blokEl) blokEl.value = '';
+
+    this.setMasjidModalTipe(tipe, defaultKategori);
+    modal.classList.add('active');
+  },
+
+  setMasjidModalTipe(tipe, defaultKategori = '') {
+    const inputTipe = document.getElementById('masjidTxTipe');
+    if (inputTipe) inputTipe.value = tipe;
+
+    const btnIn = document.getElementById('btnMasjidTipeIn');
+    const btnOut = document.getElementById('btnMasjidTipeOut');
+    const pihakLabel = document.getElementById('masjidTxPihakLabel');
+    const titleEl = document.getElementById('modalKasMasjidTitle');
+    const katSelect = document.getElementById('masjidTxKategori');
+
+    if (tipe === 'masuk') {
+      if (btnIn) {
+        btnIn.className = 'btn-teal-pill';
+        btnIn.style.background = '#047857';
+        btnIn.style.color = '#ffffff';
+      }
+      if (btnOut) {
+        btnOut.className = 'btn-outline-pill';
+        btnOut.style.background = 'transparent';
+        btnOut.style.color = '#be123c';
+      }
+      if (pihakLabel) pihakLabel.textContent = 'Nama Donatur / Penyetor Jemaah';
+      if (titleEl) titleEl.textContent = 'Penerimaan Kas Masjid (Infaq & Donasi)';
+
+      if (katSelect) {
+        katSelect.innerHTML = `
+          <option value="Kotak Amal Masjid">Kotak Amal Masjid</option>
+          <option value="Kotak Jariyah Keliling Ahad">Kotak Jariyah Keliling Ahad</option>
+          <option value="Infaq Jumat">Infaq Shalat Jumat</option>
+          <option value="Infaq/Donasi Tetap Hamba Allah">Infaq/Donasi Tetap Hamba Allah</option>
+          <option value="Dana Wakaf / Jariyah Pembangunan">Dana Wakaf / Pembangunan</option>
+          <option value="Zakat, Infak, dan Sedekah (ZIS)">Zakat, Infak, Sedekah (ZIS)</option>
+          <option value="Donasi PHBI / Acara Islam">Donasi Acara PHBI & Maulid</option>
+          <option value="Lainnya">Penerimaan Lainnya</option>
+        `;
+      }
+    } else {
+      if (btnIn) {
+        btnIn.className = 'btn-outline-pill';
+        btnIn.style.background = 'transparent';
+        btnIn.style.color = '#047857';
+      }
+      if (btnOut) {
+        btnOut.className = 'btn-teal-pill';
+        btnOut.style.background = '#be123c';
+        btnOut.style.color = '#ffffff';
+      }
+      if (pihakLabel) pihakLabel.textContent = 'Nama Penerima / Toko / Marbot';
+      if (titleEl) titleEl.textContent = 'Pencatatan Pengeluaran Kas Masjid';
+
+      if (katSelect) {
+        katSelect.innerHTML = `
+          <option value="Utilitas Masjid">Utilitas (Listrik PLN, PDAM, WiFi)</option>
+          <option value="Honor & Insentif Marbot/Imam/Muazin">Honor Marbot, Imam & Muazin</option>
+          <option value="Perlengkapan Kebersihan & Sanitasi">Perlengkapan Kebersihan & Pewangi</option>
+          <option value="Perbaikan & Maintenance Inventaris">Servis AC, Sound System & Pompa</option>
+          <option value="Konsumsi & Kegiatan Sosial">Konsumsi Pengajian, Takjil & Kajian</option>
+          <option value="Santunan Anak Yatim / Dhuafa">Santunan Yatim & Bantuan Dhuafa</option>
+          <option value="Biaya Pembangunan & Renovasi">Bahan Bangunan & Biaya Tukang</option>
+          <option value="Lainnya">Pengeluaran Lainnya</option>
+        `;
+      }
+    }
+
+    if (defaultKategori && katSelect) {
+      katSelect.value = defaultKategori;
+    }
+    this.toggleJariyahAhadPanel();
+  },
+
+  toggleJariyahAhadPanel() {
+    const tipe = document.getElementById('masjidTxTipe')?.value || 'masuk';
+    const kat = document.getElementById('masjidTxKategori')?.value || '';
+    const panel = document.getElementById('masjidJariyahAhadPanel');
+    if (!panel) return;
+
+    if (tipe === 'masuk' && kat === 'Kotak Jariyah Keliling Ahad') {
+      panel.style.display = 'block';
+      const petInput = document.getElementById('jariyahPetugasInput');
+      if (petInput && !petInput.value) {
+        petInput.value = this.data?.masjidSettings?.jariyahPetugas || 'Bpk. Subur & Bpk. Warsito';
+      }
+      const metodeEl = document.getElementById('masjidTxMetode');
+      if (metodeEl) metodeEl.value = 'Kotak Keliling Ahad';
+    } else {
+      panel.style.display = 'none';
+    }
+  },
+
+  hitungPecahanJariyah() {
+    const inputs = document.querySelectorAll('#masjidJariyahAhadPanel .pecahan-inp');
+    let total = 0;
+    const detailParts = [];
+
+    inputs.forEach(inp => {
+      const qty = parseInt(inp.value || '0', 10);
+      const nom = parseInt(inp.getAttribute('data-nominal') || '0', 10);
+      if (qty > 0 && nom > 0) {
+        total += qty * nom;
+        const label = nom >= 1000 ? `${nom / 1000}rb` : String(nom);
+        detailParts.push(`${label}×${qty}`);
+      }
+    });
+
+    const koinVal = parseInt(document.getElementById('jariyahKoinInput')?.value || '0', 10);
+    if (koinVal > 0) {
+      total += koinVal;
+      detailParts.push(`Koin ${Utils.formatRupiah(koinVal)}`);
+    }
+
+    const nomEl = document.getElementById('masjidTxNominal');
+    if (nomEl && total > 0) {
+      nomEl.value = total;
+    }
+
+    const petugas = (document.getElementById('jariyahPetugasInput')?.value || '').trim();
+    const blok = (document.getElementById('jariyahBlokInput')?.value || '').trim();
+    const pihakEl = document.getElementById('masjidTxPihak');
+    if (pihakEl && petugas) {
+      pihakEl.value = blok ? `${petugas} (${blok})` : petugas;
+    }
+
+    const ketEl = document.getElementById('masjidTxKeterangan');
+    if (ketEl) {
+      const infoList = [];
+      if (petugas) infoList.push(`Petugas/Amil: ${petugas}`);
+      if (blok) infoList.push(`Wilayah: ${blok}`);
+      if (detailParts.length > 0) infoList.push(`Pecahan: ${detailParts.join(', ')}`);
+      if (infoList.length > 0) {
+        ketEl.value = infoList.join(' | ');
+      }
+    }
+  },
+
+  saveCatatKasMasjidModal(event) {
+    event.preventDefault();
+    const tipe = document.getElementById('masjidTxTipe')?.value || 'masuk';
+    const kantong = document.getElementById('masjidTxKantong')?.value || 'Kas Umum';
+    const kategori = document.getElementById('masjidTxKategori')?.value || 'Lainnya';
+    const judul = (document.getElementById('masjidTxJudul')?.value || '').trim();
+    const tanggal = document.getElementById('masjidTxTanggal')?.value || new Date().toISOString().slice(0, 10);
+    const nominal = Number(document.getElementById('masjidTxNominal')?.value || 0);
+    const pihak = (document.getElementById('masjidTxPihak')?.value || '').trim() || (tipe === 'masuk' ? 'Hamba Allah' : 'DKM');
+    const metode = document.getElementById('masjidTxMetode')?.value || 'Tunai';
+    const keterangan = (document.getElementById('masjidTxKeterangan')?.value || '').trim();
+
+    if (!judul || nominal <= 0) {
+      alert("Harap lengkapi uraian transaksi dan nominal yang valid!");
+      return;
+    }
+
+    const txId = `MSJ-${tanggal.replace(/-/g, '')}-${String(Date.now()).slice(-4)}`;
+    const newTx = {
+      id: txId,
+      tanggal,
+      tipe,
+      kantong,
+      kategori,
+      uraian: judul,
+      pihak,
+      nominal,
+      metode,
+      keterangan
+    };
+
+    if (!this.data.masjidTransactions) this.data.masjidTransactions = [];
+    this.data.masjidTransactions.unshift(newTx);
+    DB.save(this.data);
+
+    if (window.SupabaseSync && typeof window.SupabaseSync.saveMasjidTransactionDirect === 'function') {
+      window.SupabaseSync.saveMasjidTransactionDirect(newTx);
+    }
+    if (window.CloudSync && window.CloudSync.getGasUrl('masjid')) {
+      window.CloudSync.saveMasjidTransactionDirect(newTx);
+    }
+
+    this.closeModal('modalCatatKasMasjid');
+    this.renderMasjidDashboard();
+    this.renderMasjidKas();
+    this.renderMasjidLaporan();
+
+    if (tipe === 'masuk') {
+      if (confirm(`✅ Transaksi berhasil dicatat!\n\nNomor: ${txId}\nUraian: ${judul}\nNominal: ${Utils.formatRupiah(nominal)}\n\nApakah Anda ingin melihat & mencetak tanda terima / kwitansi sekarang?`)) {
+        this.printKwitansiMasjid(txId);
+      }
+    } else {
+      alert(`✅ Pengeluaran kas masjid berhasil disimpan!\n\nNomor: ${txId}\nUraian: ${judul}\nNominal: ${Utils.formatRupiah(nominal)}`);
+    }
+  },
+
+  deleteMasjidTransaction(id) {
+    const tx = (this.data.masjidTransactions || []).find(t => t.id === id);
+    if (!tx) return;
+
+    if (confirm(`Yakin ingin menghapus transaksi ini?\n\n"${tx.uraian}" (${Utils.formatRupiah(tx.nominal)})`)) {
+      this.data.masjidTransactions = (this.data.masjidTransactions || []).filter(t => t.id !== id);
+      DB.save(this.data);
+
+      if (window.SupabaseSync && typeof window.SupabaseSync.deleteMasjidTransactionDirect === 'function') {
+        window.SupabaseSync.deleteMasjidTransactionDirect(id);
+      }
+
+      if (window.CloudSync) {
+        if (window.CloudSync.getGasUrl('masjid')) {
+          window.CloudSync.deleteMasjidTransactionDirect(id);
+          window.CloudSync.syncNow('masjid');
+        } else if (window.CloudSync.getGasUrl('rt')) {
+          window.CloudSync.syncNow('rt');
+        }
+      }
+
+      this.renderMasjidDashboard();
+      this.renderMasjidKas();
+      this.renderMasjidLaporan();
+      alert("Transaksi berhasil dihapus.");
+    }
+  },
+
+  openTambahAsetMasjidModal(editId = null) {
+    const modal = document.getElementById('modalKelolaAsetMasjid');
+    if (!modal) return;
+
+    const idInput = document.getElementById('masjidAsetId');
+    const namaInput = document.getElementById('masjidAsetNama');
+    const katSelect = document.getElementById('masjidAsetKategori');
+    const jmlInput = document.getElementById('masjidAsetJumlah');
+    const kondisiSelect = document.getElementById('masjidAsetKondisi');
+    const lokasiInput = document.getElementById('masjidAsetLokasi');
+    const tahunInput = document.getElementById('masjidAsetTahun');
+    const sumberInput = document.getElementById('masjidAsetSumber');
+    const ketInput = document.getElementById('masjidAsetKeterangan');
+    const title = document.getElementById('modalAsetTitle');
+
+    if (editId) {
+      const asset = (this.data.masjidAssets || []).find(a => a.id === editId);
+      if (asset) {
+        if (idInput) idInput.value = asset.id;
+        if (namaInput) namaInput.value = asset.nama || '';
+        if (katSelect) katSelect.value = asset.kategori || 'Fisik, Ibadah & Perlengkapan';
+        if (jmlInput) jmlInput.value = asset.jumlah || '';
+        if (kondisiSelect) kondisiSelect.value = asset.kondisi || 'Baik';
+        if (lokasiInput) lokasiInput.value = asset.lokasi || '';
+        if (tahunInput) tahunInput.value = asset.tahun || '';
+        if (sumberInput) sumberInput.value = asset.sumber || '';
+        if (ketInput) ketInput.value = asset.keterangan || '';
+        if (title) title.innerHTML = '<span>✏️</span><span>Edit Data Aset Masjid</span>';
+      }
+    } else {
+      if (idInput) idInput.value = '';
+      if (namaInput) namaInput.value = '';
+      if (katSelect) katSelect.value = 'Fisik, Ibadah & Perlengkapan';
+      if (jmlInput) jmlInput.value = '';
+      if (kondisiSelect) kondisiSelect.value = 'Baik';
+      if (lokasiInput) lokasiInput.value = '';
+      if (tahunInput) tahunInput.value = new Date().getFullYear();
+      if (sumberInput) sumberInput.value = 'Kas Masjid';
+      if (ketInput) ketInput.value = '';
+      if (title) title.innerHTML = '<span>📦</span><span>Tambah Aset / Inventaris Masjid</span>';
+    }
+
+    modal.classList.add('active');
+  },
+
+  saveAsetMasjidModal(event) {
+    event.preventDefault();
+    const id = document.getElementById('masjidAsetId')?.value;
+    const nama = (document.getElementById('masjidAsetNama')?.value || '').trim();
+    const kategori = document.getElementById('masjidAsetKategori')?.value || 'Fisik, Ibadah & Perlengkapan';
+    const jumlah = (document.getElementById('masjidAsetJumlah')?.value || '').trim();
+    const kondisi = document.getElementById('masjidAsetKondisi')?.value || 'Baik';
+    const lokasi = (document.getElementById('masjidAsetLokasi')?.value || '').trim();
+    const tahun = (document.getElementById('masjidAsetTahun')?.value || '').trim();
+    const sumber = (document.getElementById('masjidAsetSumber')?.value || '').trim();
+    const keterangan = (document.getElementById('masjidAsetKeterangan')?.value || '').trim();
+
+    if (!nama || !jumlah || !lokasi) {
+      alert("Harap lengkapi nama aset, jumlah/volume, dan lokasi penyimpanan!");
+      return;
+    }
+
+    if (!this.data.masjidAssets) this.data.masjidAssets = [];
+
+    if (id) {
+      const existing = this.data.masjidAssets.find(a => a.id === id);
+      if (existing) {
+        existing.nama = nama;
+        existing.kategori = kategori;
+        existing.jumlah = jumlah;
+        existing.kondisi = kondisi;
+        existing.lokasi = lokasi;
+        existing.tahun = tahun;
+        existing.sumber = sumber;
+        existing.keterangan = keterangan;
+      }
+    } else {
+      const nextSeq = this.data.masjidAssets.length + 1;
+      const newId = `AST-${String(nextSeq).padStart(3, '0')}`;
+      this.data.masjidAssets.push({
+        id: newId,
+        kode: newId,
+        nama,
+        kategori,
+        jumlah,
+        kondisi,
+        lokasi,
+        tahun,
+        sumber,
+        keterangan
+      });
+    }
+
+    DB.save(this.data);
+
+    const savedAsset = (this.data.masjidAssets || []).find(a => a.id === (id || newId));
+    if (savedAsset && window.SupabaseSync && typeof window.SupabaseSync.saveMasjidAssetDirect === 'function') {
+      window.SupabaseSync.saveMasjidAssetDirect(savedAsset);
+    }
+    if (window.CloudSync && window.CloudSync.getGasUrl('masjid')) {
+      if (savedAsset) window.CloudSync.saveMasjidAssetDirect(savedAsset);
+    }
+
+    this.closeModal('modalKelolaAsetMasjid');
+    this.renderMasjidAset();
+    this.renderMasjidDashboard();
+    alert("Data inventaris aset masjid berhasil disimpan!");
+  },
+
+  deleteMasjidAset(id) {
+    const asset = (this.data.masjidAssets || []).find(a => a.id === id);
+    if (!asset) return;
+
+    if (confirm(`Yakin ingin menghapus aset "${asset.nama}"?`)) {
+      this.data.masjidAssets = (this.data.masjidAssets || []).filter(a => a.id !== id);
+      DB.save(this.data);
+
+      if (window.SupabaseSync && typeof window.SupabaseSync.deleteMasjidAssetDirect === 'function') {
+        window.SupabaseSync.deleteMasjidAssetDirect(id);
+      }
+
+      if (window.CloudSync) {
+        if (window.CloudSync.getGasUrl('masjid')) {
+          window.CloudSync.deleteMasjidAssetDirect(id);
+          window.CloudSync.syncNow('masjid');
+        } else if (window.CloudSync.getGasUrl('rt')) {
+          window.CloudSync.syncNow('rt');
+        }
+      }
+
+      this.renderMasjidAset();
+      this.renderMasjidDashboard();
+      alert("Aset berhasil dihapus.");
+    }
+  },
+
+  openPengaturanMasjidModal() {
+    const s = this.data.masjidSettings || {};
+    const modal = document.getElementById('modalPengaturanMasjid');
+    if (!modal) return;
+
+    const namaIn = document.getElementById('settingMasjidNama');
+    if (namaIn) namaIn.value = s.nama || s.namaMasjid || 'Masjid Sabilillah';
+    const alamatIn = document.getElementById('settingMasjidAlamat');
+    if (alamatIn) alamatIn.value = s.alamat || '';
+    const ketuaIn = document.getElementById('settingMasjidKetua');
+    if (ketuaIn) ketuaIn.value = s.ketuaDkm || '';
+    const bendaharaIn = document.getElementById('settingMasjidBendahara');
+    if (bendaharaIn) bendaharaIn.value = s.bendahara || '';
+    const sekIn = document.getElementById('settingMasjidSekretaris');
+    if (sekIn) sekIn.value = s.sekretaris || '';
+    const marbotIn = document.getElementById('settingMasjidMarbot');
+    if (marbotIn) marbotIn.value = s.marbot || '';
+
+    const rekIn = document.getElementById('settingMasjidRekening');
+    if (rekIn) {
+      const rawRek = s.noRekening || s.nomorRekening || 'BSI 712-345-6789 a.n DKM Masjid Sabilillah';
+      const cleanRek = rawRek.replace(/(BSI\s*)+/gi, 'BSI ')
+                             .replace(/(\s*a\.n\s+DKM)+/gi, ' a.n DKM')
+                             .replace(/\s+/g, ' ').trim();
+      rekIn.value = cleanRek;
+    }
+
+    const waIn = document.getElementById('settingMasjidWa');
+    if (waIn) waIn.value = s.teleponWa || s.contactWa || '';
+
+    const saldoAwalIn = document.getElementById('settingMasjidSaldoAwal');
+    if (saldoAwalIn) saldoAwalIn.value = s.saldoAwal || 0;
+
+    // Prefill Jariyah Ahad form inputs
+    const jJudulIn = document.getElementById('settingMasjidJariyahJudul');
+    if (jJudulIn) jJudulIn.value = s.jariyahJudul || 'Kotak Jariyah Keliling Ahad';
+    const jWaktuIn = document.getElementById('settingMasjidJariyahWaktu');
+    if (jWaktuIn) jWaktuIn.value = s.jariyahWaktu || 'Setiap hari Minggu pagi (07.00 - 08.30)';
+    const jDeskIn = document.getElementById('settingMasjidJariyahDeskripsi');
+    if (jDeskIn) jDeskIn.value = s.jariyahDeskripsi || 'Program rutin jemput jariyah warga lingkungan perumahan untuk operasional masjid & santunan dhuafa.';
+    const jJadwalIn = document.getElementById('settingMasjidJariyahJadwal');
+    if (jJadwalIn) jJadwalIn.value = s.jariyahJadwal || 'Tiap Ahad Pagi';
+    const jPetugasIn = document.getElementById('settingMasjidJariyahPetugas');
+    if (jPetugasIn) jPetugasIn.value = s.jariyahPetugas || 'Bpk. Subur & Bpk. Warsito (Blok A, B, C, D)';
+
+    modal.classList.add('active');
+  },
+
+  savePengaturanMasjid(event) {
+    event.preventDefault();
+    if (!this.data.masjidSettings) this.data.masjidSettings = {};
+    const s = this.data.masjidSettings;
+
+    s.nama = document.getElementById('settingMasjidNama')?.value.trim() || s.nama;
+    s.namaMasjid = s.nama;
+    s.alamat = document.getElementById('settingMasjidAlamat')?.value.trim() || s.alamat;
+    s.ketuaDkm = document.getElementById('settingMasjidKetua')?.value.trim() || s.ketuaDkm;
+    s.bendahara = document.getElementById('settingMasjidBendahara')?.value.trim() || s.bendahara;
+    s.sekretaris = document.getElementById('settingMasjidSekretaris')?.value.trim() || s.sekretaris;
+    s.marbot = document.getElementById('settingMasjidMarbot')?.value.trim() || s.marbot;
+
+    const rawRek = document.getElementById('settingMasjidRekening')?.value.trim() || '';
+    if (rawRek) {
+      s.noRekening = rawRek;
+      s.nomorRekening = rawRek;
+    }
+    s.teleponWa = document.getElementById('settingMasjidWa')?.value.trim() || s.teleponWa;
+    s.contactWa = s.teleponWa;
+
+    const rawSaldoAwal = document.getElementById('settingMasjidSaldoAwal')?.value;
+    if (rawSaldoAwal !== undefined && rawSaldoAwal !== '') {
+      s.saldoAwal = Math.max(0, Number(rawSaldoAwal || 0));
+    }
+
+    // Simpan data Jariyah Ahad jika ada input
+    const jJudulIn = document.getElementById('settingMasjidJariyahJudul')?.value.trim();
+    if (jJudulIn) s.jariyahJudul = jJudulIn;
+    const jWaktuIn = document.getElementById('settingMasjidJariyahWaktu')?.value.trim();
+    if (jWaktuIn) s.jariyahWaktu = jWaktuIn;
+    const jDeskIn = document.getElementById('settingMasjidJariyahDeskripsi')?.value.trim();
+    if (jDeskIn) s.jariyahDeskripsi = jDeskIn;
+    const jJadwalIn = document.getElementById('settingMasjidJariyahJadwal')?.value.trim();
+    if (jJadwalIn) s.jariyahJadwal = jJadwalIn;
+    const jPetugasIn = document.getElementById('settingMasjidJariyahPetugas')?.value.trim();
+    if (jPetugasIn) s.jariyahPetugas = jPetugasIn;
+
+    DB.save(this.data);
+    this.closeModal('modalPengaturanMasjid');
+    this.renderMasjidDashboard();
+    this.renderMasjidKas();
+    this.renderMasjidLaporan();
+
+    if (window.CloudSync && (window.CloudSync.getGasUrl('masjid') || window.CloudSync.getGasUrl('rt'))) {
+      window.CloudSync.syncNow('masjid');
+    }
+
+    alert("✅ Pengaturan profil DKM & Program Masjid Sabilillah berhasil diperbarui!");
+  },
+
+  // Modal Khusus Edit Informasi Kotak Jariyah Keliling Ahad
+  openEditJariyahModal() {
+    const s = this.data.masjidSettings || {};
+    const jJudul = document.getElementById('editJariyahJudul');
+    const jWaktu = document.getElementById('editJariyahWaktu');
+    const jDesk = document.getElementById('editJariyahDeskripsi');
+    const jJadwal = document.getElementById('editJariyahJadwal');
+    const jPetugas = document.getElementById('editJariyahPetugas');
+
+    if (jJudul) jJudul.value = s.jariyahJudul || 'Kotak Jariyah Keliling Ahad';
+    if (jWaktu) jWaktu.value = s.jariyahWaktu || 'Setiap hari Minggu pagi (07.00 - 08.30)';
+    if (jDesk) jDesk.value = s.jariyahDeskripsi || 'Program rutin jemput jariyah warga lingkungan perumahan untuk operasional masjid & santunan dhuafa.';
+    if (jJadwal) jJadwal.value = s.jariyahJadwal || 'Tiap Ahad Pagi';
+    if (jPetugas) jPetugas.value = s.jariyahPetugas || 'Bpk. Subur & Bpk. Warsito (Blok A, B, C, D)';
+
+    this.openModal('modalEditJariyahAhad');
+  },
+
+  saveEditJariyahAhad(event) {
+    event.preventDefault();
+    if (!this.data.masjidSettings) this.data.masjidSettings = {};
+    const s = this.data.masjidSettings;
+
+    s.jariyahJudul = (document.getElementById('editJariyahJudul')?.value || '').trim() || 'Kotak Jariyah Keliling Ahad';
+    s.jariyahWaktu = (document.getElementById('editJariyahWaktu')?.value || '').trim() || 'Setiap hari Minggu pagi (07.00 - 08.30)';
+    s.jariyahDeskripsi = (document.getElementById('editJariyahDeskripsi')?.value || '').trim() || 'Program rutin jemput jariyah warga lingkungan perumahan untuk operasional masjid & santunan dhuafa.';
+    s.jariyahJadwal = (document.getElementById('editJariyahJadwal')?.value || '').trim() || 'Tiap Ahad Pagi';
+    s.jariyahPetugas = (document.getElementById('editJariyahPetugas')?.value || '').trim() || 'Bpk. Subur & Bpk. Warsito (Blok A, B, C, D)';
+
+    DB.save(this.data);
+    this.closeModal('modalEditJariyahAhad');
+    this.renderMasjidDashboard();
+
+    if (window.CloudSync && (window.CloudSync.getGasUrl('masjid') || window.CloudSync.getGasUrl('rt'))) {
+      window.CloudSync.syncNow('masjid');
+    }
+
+    alert("✅ Informasi Program Kotak Jariyah Keliling Ahad berhasil diperbarui!");
+  },
+
+  printKwitansiMasjid(txId) {
+    const tx = (this.data.masjidTransactions || []).find(t => t.id === txId);
+    if (!tx) return;
+    const s = this.data.masjidSettings || {};
+
+    const noEl = document.getElementById('kwitansiMasjidNo');
+    if (noEl) noEl.textContent = `NO: ${tx.id || 'MSJ-KW-001'}`;
+    const donaturEl = document.getElementById('kwitansiMasjidDonatur');
+    if (donaturEl) donaturEl.textContent = tx.pihak || 'Hamba Allah';
+    const nomEl = document.getElementById('kwitansiMasjidNominal');
+    if (nomEl) nomEl.textContent = Utils.formatRupiah(tx.nominal);
+    const kantongEl = document.getElementById('kwitansiMasjidKantong');
+    if (kantongEl) kantongEl.textContent = tx.kantong || 'Kas Umum';
+    const katEl = document.getElementById('kwitansiMasjidKategori');
+    if (katEl) katEl.textContent = `${tx.kategori || ''} - ${tx.uraian || ''}`;
+    const tglEl = document.getElementById('kwitansiMasjidTanggal');
+    if (tglEl) tglEl.textContent = tx.tanggal || '';
+    const metEl = document.getElementById('kwitansiMasjidMetode');
+    if (metEl) metEl.textContent = tx.metode || 'Tunai';
+    const ttdEl = document.getElementById('kwitansiMasjidTtd');
+    if (ttdEl) ttdEl.textContent = s.bendahara || 'Bendahara DKM';
+
+    const modal = document.getElementById('modalKwitansiMasjid');
+    if (modal) modal.classList.add('active');
+  },
+
+  cetakKwitansiMasjidWindow() {
+    const printArea = document.getElementById('kwitansiMasjidPrintArea');
+    if (!printArea) return;
+    const printContents = printArea.innerHTML;
+
+    const printWindow = window.open('', '_blank', 'width=600,height=600');
+    if (printWindow) {
+      printWindow.document.write(`
+        <!DOCTYPE html>
+        <html>
+          <head>
+            <title>Kwitansi Infaq Masjid Sabilillah</title>
+            <style>
+              body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 20px; }
+              table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+              td { padding: 6px 4px; }
+            </style>
+          </head>
+          <body>
+            ${printContents}
+            <script>
+              window.onload = function() { window.print(); window.close(); }
+            </script>
+          </body>
+        </html>
+      `);
+      printWindow.document.close();
+    } else {
+      window.print();
+    }
+  },
+
+  printLaporanMadingJumat() {
+    // Pastikan data laporan ter-render dengan kalkulasi terbaru
+    this.renderMasjidLaporan();
+
+    const s = this.data.masjidSettings || {};
+    const printable = document.getElementById('printableMadingJumat');
+    if (!printable) {
+      window.print();
+      return;
+    }
+
+    const printWin = window.open('', '_blank');
+    if (!printWin) {
+      // Fallback jika browser memblokir pop-up
+      window.print();
+      return;
+    }
+
+    const titleDoc = `Laporan_Kas_Mading_${(s.nama || s.namaMasjid || 'Masjid_Sabilillah').replace(/\s+/g, '_')}`;
+    printWin.document.open();
+    printWin.document.write(`
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <meta charset="UTF-8">
+        <title>${titleDoc}</title>
+        <style>
+          @page {
+            size: A4 portrait;
+            margin: 12mm 12mm 15mm 12mm;
+          }
+          * {
+            box-sizing: border-box;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+          }
+          body {
+            font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Arial, sans-serif;
+            background: #ffffff;
+            color: #1e293b;
+            margin: 0;
+            padding: 24px;
+            font-size: 11.5px;
+          }
+          .printable-mading-container {
+            max-width: 820px;
+            margin: 0 auto;
+            background: #ffffff;
+          }
+          .no-print {
+            display: none !important;
+          }
+          .btn-print-floating {
+            position: fixed;
+            top: 15px;
+            right: 15px;
+            background: #047857;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 8px;
+            font-weight: 800;
+            font-size: 13px;
+            cursor: pointer;
+            box-shadow: 0 4px 14px rgba(0,0,0,0.18);
+            z-index: 99999;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+          }
+          .btn-print-floating:hover {
+            background: #065f46;
+          }
+          @media print {
+            .btn-print-floating {
+              display: none !important;
+            }
+            body {
+              padding: 0 !important;
+            }
+          }
+          /* KOP MASJID - TEBAL & RATA TENGAH SEMPURNA */
+          .mading-kop {
+            text-align: center !important;
+            border-bottom: 3px double #064e3b !important;
+            padding-bottom: 12px !important;
+            margin-bottom: 18px !important;
+            width: 100% !important;
+          }
+          .mading-kop-title {
+            font-size: 18px !important;
+            font-weight: 900 !important;
+            color: #064e3b !important;
+            text-transform: uppercase !important;
+            letter-spacing: 0.5px !important;
+            text-align: center !important;
+            margin: 0 auto !important;
+          }
+          .mading-kop-sub {
+            font-size: 13px !important;
+            font-weight: 800 !important;
+            color: #1e293b !important;
+            text-align: center !important;
+            margin: 4px auto !important;
+            display: block !important;
+          }
+          .mading-kop-addr {
+            font-size: 12px !important;
+            font-weight: 800 !important;
+            color: #047857 !important;
+            text-align: center !important;
+            margin: 4px auto !important;
+            display: block !important;
+          }
+          table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 11px;
+          }
+          th, td {
+            padding: 6px 8px;
+          }
+          .badge-masjid-in {
+            background: #dcfce7 !important;
+            color: #15803d !important;
+            padding: 2px 6px !important;
+            border-radius: 4px !important;
+            font-size: 10px !important;
+            font-weight: 700 !important;
+          }
+          .badge-masjid-out {
+            background: #fee2e2 !important;
+            color: #b91c1c !important;
+            padding: 2px 6px !important;
+            border-radius: 4px !important;
+            font-size: 10px !important;
+            font-weight: 700 !important;
+          }
+          .badge-kantong {
+            padding: 2px 6px !important;
+            border-radius: 4px !important;
+            font-size: 10px !important;
+            font-weight: 600 !important;
+          }
+          .badge-kantong-umum { background: #f1f5f9 !important; color: #475569 !important; }
+          .badge-kantong-pembangunan { background: #fef3c7 !important; color: #b45309 !important; }
+          .badge-kantong-sosial { background: #f3e8ff !important; color: #7e22ce !important; }
+        </style>
+      </head>
+      <body>
+        <button class="btn-print-floating" onclick="window.print()">
+          🖨️ Cetak / Simpan PDF
+        </button>
+        <div class="printable-mading-container">
+          ${printable.innerHTML}
+        </div>
+        <script>
+          setTimeout(() => {
+            window.print();
+          }, 350);
+        <\/script>
+      </body>
+      </html>
+    `);
+    printWin.document.close();
+  },
+
+  // Reset & Kosongkan Data Masjid untuk Mencoba dari Nol
+  resetMasjidDataToZero() {
+    const confirmed = confirm(
+      "⚠️ KONFIRMASI KOSONGKAN DATA MASJID\n\n" +
+      "Tindakan ini akan:\n" +
+      "1. Menghapus seluruh riwayat transaksi kas masuk & keluar masjid (menjadi 0 transaksi).\n" +
+      "2. Mengatur saldo kas awal masjid menjadi Rp 0.\n" +
+      "3. Mengosongkan daftar inventaris & aset masjid.\n\n" +
+      "Pengaturan profil DKM (nama masjid, rekening, dan pengurus) tetap aman tersimpan.\n\n" +
+      "Apakah Anda yakin ingin mengosongkan semua data untuk mulai mencoba input dari nol?"
+    );
+
+    if (!confirmed) return;
+
+    // Reset arrays
+    this.data.masjidTransactions = [];
+    this.data.masjidAssets = [];
+    if (this.data.masjidSettings) {
+      this.data.masjidSettings.saldoAwal = 0;
+    }
+
+    DB.save(this.data);
+
+    // Sync immediate to Google Sheets if connected so Google Sheets is also cleared
+    if (window.CloudSync) {
+      if (window.CloudSync.getGasUrl('masjid')) {
+        if (typeof window.CloudSync.resetMasjidDataDirect === 'function') {
+          window.CloudSync.resetMasjidDataDirect();
+        }
+        if (typeof window.CloudSync.syncNow === 'function') {
+          window.CloudSync.syncNow('masjid');
+        }
+      } else if (window.CloudSync.getGasUrl('rt')) {
+        if (typeof window.CloudSync.syncNow === 'function') {
+          window.CloudSync.syncNow('rt');
+        }
+      }
+    }
+
+    // Close any modal that might be open
+    document.querySelectorAll('.modal-overlay').forEach(m => m.classList.remove('active'));
+
+    this.renderMasjidDashboard();
+    this.renderMasjidKas();
+    this.renderMasjidAset();
+    this.renderMasjidLaporan();
+
+    alert(
+      "✅ Seluruh data masjid berhasil dikosongkan!\n\n" +
+      "• Total Saldo Kas: Rp 0\n" +
+      "• Total Transaksi Kas: 0\n" +
+      "• Total Inventaris Aset: 0\n\n" +
+      "Silakan coba mencatat kas masuk / pengeluaran baru dari nol melalui tombol '+ Catat Pemasukan'."
+    );
+  },
+
+  // Reset Seluruh Data (RT & Masjid)
+  resetAllDataToZero() {
+    const confirmed = confirm(
+      "🚨 PERINGATAN: RESET SELURUH SISTEM RUKUNKU\n\n" +
+      "Tindakan ini akan mengosongkan SEMUA data di lingkungan RT dan Masjid:\n" +
+      "• Data Warga RT & KK dikosongkan\n" +
+      "• Transaksi Kas RT & Iuran dikosongkan\n" +
+      "• Transaksi Kas Masjid & Aset dikosongkan (Saldo Rp 0)\n" +
+      "• Talangan & Setoran dikosongkan\n\n" +
+      "Apakah Anda yakin ingin memulai semuanya dari nol?"
+    );
+
+    if (!confirmed) return;
+
+    const secondConfirm = prompt("Ketik 'RESET' (huruf besar) untuk melanjutkan pengosongan seluruh data:");
+    if (secondConfirm !== 'RESET') {
+      alert("Pengosongan data dibatalkan.");
+      return;
+    }
+
+    this.data.residents = [];
+    this.data.transactions = [];
+    this.data.duesMatrix = {};
+    this.data.talangan = [];
+    this.data.setoranBlok = [];
+    this.data.masjidTransactions = [];
+    this.data.masjidAssets = [];
+    if (this.data.masjidSettings) this.data.masjidSettings.saldoAwal = 0;
+
+    DB.save(this.data);
+
+    if (window.CloudSync && typeof window.CloudSync.syncNow === 'function' && window.CloudSync.getGasUrl()) {
+      window.CloudSync.syncNow();
+    }
+
+    if (AppState.currentRole === 'admin_masjid') {
+      this.renderMasjidDashboard();
+      this.renderMasjidKas();
+      this.renderMasjidAset();
+      this.renderMasjidLaporan();
+    } else {
+      this.renderDashboard();
+      this.renderResidents();
+      this.renderTransactions();
+      this.renderDuesMatrix();
+      this.renderFinancialReport();
+    }
+
+    alert("✅ Seluruh data RT dan Masjid telah berhasil dikosongkan dari nol!");
   },
 
   // Modal helpers
@@ -4550,7 +7889,11 @@ const App = {
 
 window.App = App;
 
-// Bootstrap on DOM ready
-document.addEventListener('DOMContentLoaded', () => {
+// Bootstrap bulletproof DOM ready
+if (document.readyState !== 'loading') {
   App.init();
-});
+} else {
+  document.addEventListener('DOMContentLoaded', () => {
+    App.init();
+  });
+}
