@@ -2425,11 +2425,15 @@ textarea.form-control {
     font-size: 12px;
   }
 
-  .page-title-row > div:last-child {
+  .page-title-row > div:not(:first-child) {
     width: 100% !important;
-    display: flex;
-    flex-wrap: wrap;
+  }
+
+  .rt-dashboard-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
     gap: 8px;
+    width: 100%;
   }
 
   .page-title-row .btn-teal-pill,
@@ -2445,7 +2449,7 @@ textarea.form-control {
   }
 
   .warga-header-actions {
-    display: grid !important;
+    display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 8px;
     width: 100%;
@@ -4715,6 +4719,21 @@ body.role-masjid #headerNotifBellBtn {
   display: none !important;
 }
 
+body:not(.role-pengurus) .pengurus-only,
+body:not(.role-masjid) .masjid-only,
+body:not(.role-warga) .warga-only,
+body:not(.role-petugas) .petugas-only,
+body:not(.role-pengurus):not(.role-petugas) .pengurus-petugas-only {
+  display: none !important;
+}
+
+.rt-dashboard-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
 /* =========================================================================
    FORMULIR KAS MASJID + RESPONSIVE MASJID & MADING MOBILE OVERRIDES
    ========================================================================= */
@@ -4854,8 +4873,20 @@ body.role-masjid #headerNotifBellBtn {
     -webkit-overflow-scrolling: touch;
   }
 
+  .rt-dashboard-actions,
+  .warga-header-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    width: 100%;
+  }
+
+  .warga-header-actions .warga-add-btn {
+    grid-column: span 2;
+  }
+
   .masjid-header-v-actions {
-    display: grid !important;
+    display: grid;
     grid-template-columns: 1fr 1fr;
     width: 100%;
     gap: 8px;

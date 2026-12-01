@@ -691,6 +691,8 @@ const App = {
     const isPetugas = AppState.currentRole === 'petugas';
     const isWarga = !isMasjid && !isPengurus && !isPetugas;
     const hideHeaderTools = isWarga || isMasjid;
+    document.body.classList.toggle('role-pengurus', isPengurus);
+    document.body.classList.toggle('role-petugas', isPetugas);
     document.body.classList.toggle('role-warga', isWarga);
     document.body.classList.toggle('role-masjid', isMasjid);
 

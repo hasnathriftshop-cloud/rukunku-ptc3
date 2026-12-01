@@ -22,7 +22,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   
   <!-- Custom Modern Stylesheet -->
-  <link rel="stylesheet" href="css/style.css?v=20261201_05">
+  <link rel="stylesheet" href="css/style.css?v=20261201_06">
 </head>
 <body>
 
@@ -483,26 +483,29 @@
               <p class="page-subtitle" id="dashboardMainSubtitle">Ringkasan arus kas keuangan dan status iuran lingkungan <span class="display-rt-name">RT</span> <span class="display-perumahan"></span></p>
             </div>
             <!-- RT Mode Actions -->
-            <div class="pengurus-only" style="display: flex; gap: 10px; flex-wrap: wrap;">
+            <div class="pengurus-only rt-dashboard-actions">
               <button class="btn-teal-pill" onclick="App.openModal('modalCatatKas')">
                 <svg viewBox="0 0 24 24" fill="none"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                 <span>Catat Transaksi</span>
               </button>
               <button class="btn-teal-pill btn-download-report">
                 <svg viewBox="0 0 24 24" fill="none"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                <span>Download report</span>
+                <span>Download Report</span>
               </button>
             </div>
-            <!-- Masjid Mode Actions: 3 Vertical Menu Buttons -->
+            <!-- Masjid Mode Actions (Tampil hanya saat role Masjid aktif) -->
             <div class="masjid-only masjid-header-v-actions" style="display: none;">
               <button type="button" class="btn-masjid-v btn-masjid-in" onclick="App.openCatatKasMasjidModal('masuk')">
-                <span>Catat Infaq / Donasi</span>
+                <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>Catat Infaq</span>
               </button>
               <button type="button" class="btn-masjid-v btn-masjid-out" onclick="App.openCatatKasMasjidModal('keluar')">
-                <span>Catat Pengeluaran</span>
+                <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>Pengeluaran</span>
               </button>
-              <button type="button" class="btn-masjid-v btn-masjid-sub btn-download-report" onclick="App.printLaporanMadingJumat()">
-                <span>Download report</span>
+              <button type="button" class="btn-masjid-v btn-masjid-sub masjid-action-full" onclick="App.printLaporanMadingJumat()">
+                <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <span>Download Report</span>
               </button>
             </div>
           </div>
@@ -3350,11 +3353,11 @@
   <!-- Supabase Official JS SDK via CDN -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <!-- Scripts with cache-busting -->
-  <script src="js/data.js?v=20261201_05"></script>
-  <script src="js/supabase-sync.js?v=20261201_05"></script>
-  <script src="js/cloud-sync.js?v=20261201_05"></script>
-  <script src="js/report-pdf.js?v=20261201_05"></script>
-  <script src="js/app.js?v=20261201_05"></script>
+  <script src="js/data.js?v=20261201_06"></script>
+  <script src="js/supabase-sync.js?v=20261201_06"></script>
+  <script src="js/cloud-sync.js?v=20261201_06"></script>
+  <script src="js/report-pdf.js?v=20261201_06"></script>
+  <script src="js/app.js?v=20261201_06"></script>
 
   <script>
     // Set default date picker values to today (bulletproof ready check)
