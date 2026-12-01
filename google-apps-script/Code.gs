@@ -25,7 +25,9 @@ const SHEET_NAMES = {
   TALANGAN: 'Talangan',
   PENGATURAN: 'Pengaturan',
   PETUGAS: 'Petugas',
-  SETORAN: 'Setoran'
+  SETORAN: 'Setoran',
+  MASJID_KAS: 'Masjid_Kas',
+  MASJID_ASET: 'Masjid_Aset'
 };
 
 /**
@@ -101,12 +103,20 @@ function doPost(e) {
       });
     }
 
-    // 2. Tambah / Edit Transaksi Kas
+    // 2. Tambah / Edit Transaksi Kas (Langsung & Aman dengan Google Drive untuk Bukti Transfer)
     if (action === 'addTransaction' && payload.transaction) {
+      let buktiTransferUrl = payload.transaction.buktiTransfer || payload.transaction.buktiFoto || '';
+      if (buktiTransferUrl && buktiTransferUrl.startsWith('data:image/')) {
+        const cleanJudul = (payload.transaction.judul || 'tx').replace(/[^a-zA-Z0-9]/g, '_');
+        buktiTransferUrl = uploadBase64ToDrive(buktiTransferUrl, 'Bukti_Transfer_' + cleanJudul + '_' + (payload.transaction.id || Date.now()), 'Bukti Transfer Iuran');
+        payload.transaction.buktiTransfer = buktiTransferUrl;
+        payload.transaction.buktiFoto = buktiTransferUrl;
+      }
       addTransactionRow(payload.transaction);
       return jsonResponse({
         status: 'success',
-        message: 'Transaksi kas berhasil dicatat di Google Sheets.'
+        message: 'Transaksi kas berhasil dicatat di Google Sheets & Google Drive.',
+        transaction: payload.transaction
       });
     }
 
@@ -174,6 +184,65 @@ function doPost(e) {
       });
     }
 
+    // 10. Upload Berkas Bebas ke Google Drive (Bukti Transfer / Dokumen Warga)
+    if (action === 'uploadFile' && payload.fileData) {
+      const cleanName = (payload.fileName || ('File_' + Date.now())).replace(/[^a-zA-Z0-9]/g, '_');
+      const folderName = payload.folderName || 'Bukti Transfer Iuran';
+      const fileUrl = uploadBase64ToDrive(payload.fileData, cleanName, folderName);
+      return jsonResponse({
+        status: 'success',
+        url: fileUrl,
+        message: 'Berkas berhasil diunggah ke Google Drive.'
+      });
+    }
+
+    // 11. Tambah Transaksi Kas Masjid Langsung ke Google Sheets
+    if ((action === 'addMasjidTransaction' || action === 'addTransaction') && payload.transaction) {
+      addMasjidTransactionRow(payload.transaction);
+      return jsonResponse({
+        status: 'success',
+        message: 'Transaksi kas masjid berhasil dicatat di Google Sheets.',
+        transaction: payload.transaction
+      });
+    }
+
+    // 12. Hapus Transaksi Kas Masjid
+    if ((action === 'deleteMasjidTransaction' || action === 'deleteTransaction') && payload.id) {
+      deleteMasjidTransactionRow(payload.id);
+      return jsonResponse({
+        status: 'success',
+        message: 'Transaksi kas masjid berhasil dihapus dari Google Sheets.'
+      });
+    }
+
+    // 13. Tambah / Simpan Aset Inventaris Masjid
+    if ((action === 'saveMasjidAsset' || action === 'saveAsset') && payload.asset) {
+      upsertMasjidAssetRow(payload.asset);
+      return jsonResponse({
+        status: 'success',
+        message: 'Aset masjid berhasil disimpan di Google Sheets.',
+        asset: payload.asset
+      });
+    }
+
+    // 14. Hapus Aset Inventaris Masjid
+    if ((action === 'deleteMasjidAsset' || action === 'deleteAsset') && payload.id) {
+      deleteMasjidAssetRow(payload.id);
+      return jsonResponse({
+        status: 'success',
+        message: 'Aset masjid berhasil dihapus dari Google Sheets.'
+      });
+    }
+
+    // 15. Kosongkan / Reset Data Kas & Aset Masjid di Google Sheets
+    if (action === 'resetMasjidData' || action === 'resetData') {
+      resetMasjidSheetsData();
+      return jsonResponse({
+        status: 'success',
+        message: 'Data kas & aset masjid di Google Sheets berhasil dikosongkan.'
+      });
+    }
+
     return jsonResponse({
       status: 'error',
       message: 'Aksi POST tidak valid: ' + action
@@ -208,7 +277,9 @@ function ensureSheetsExist() {
     SHEET_NAMES.TALANGAN,
     SHEET_NAMES.PENGATURAN,
     SHEET_NAMES.PETUGAS,
-    SHEET_NAMES.SETORAN
+    SHEET_NAMES.SETORAN,
+    SHEET_NAMES.MASJID_KAS,
+    SHEET_NAMES.MASJID_ASET
   ];
   
   sheets.forEach(name => {
@@ -232,7 +303,7 @@ function getHeadersForSheet(name) {
   if (name === SHEET_NAMES.WARGA) {
     return ['ID', 'Nama Kepala Keluarga', 'NIK', 'No KK', 'Blok', 'No Rumah', 'Alamat', 'No WhatsApp', 'Jumlah Jiwa', 'Status Hunian', 'Pekerjaan', 'Status Aktif', 'Tanggal Masuk', 'Avatar Bg', 'Password', 'Anggota Keluarga (JSON)', 'Foto KK (URL Drive)'];
   } else if (name === SHEET_NAMES.TRANSAKSI) {
-    return ['ID Transaksi', 'Tanggal', 'Waktu', 'Jenis', 'Kategori', 'Judul Transaksi', 'Keterangan', 'ID Warga', 'Blok / Alamat', 'Nominal (Rp)', 'Metode Bayar', 'Status', 'No Kwitansi', 'Pencatat'];
+    return ['ID Transaksi', 'Tanggal', 'Waktu', 'Jenis', 'Kategori', 'Judul Transaksi', 'Keterangan', 'ID Warga', 'Blok / Alamat', 'Nominal (Rp)', 'Metode Bayar', 'Status', 'No Kwitansi', 'Pencatat', 'Bukti Transfer (URL Drive)'];
   } else if (name === SHEET_NAMES.IURAN) {
     return ['ID Warga', 'Nama KK', 'Blok/Rumah', 'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Ags', 'Sep', 'Okt', 'Nov', 'Des'];
   } else if (name === SHEET_NAMES.TALANGAN) {
@@ -243,6 +314,10 @@ function getHeadersForSheet(name) {
     return ['ID Petugas', 'ID Warga Terkait', 'Nama Petugas', 'Blok Asal', 'Username Akun', 'Password', 'No WhatsApp', 'Blok Tugas', 'Blok Ditugaskan (JSON)', 'Peran'];
   } else if (name === SHEET_NAMES.SETORAN) {
     return ['ID Setoran', 'ID Petugas', 'Nama Petugas', 'Blok Tugas', 'Bulan', 'Tahun', 'Jumlah KK', 'Total Nominal (Rp)', 'Metode', 'Tanggal Setor', 'Status', 'Catatan', 'Tanggal Diterima', 'Diterima Oleh', 'Bukti Foto'];
+  } else if (name === SHEET_NAMES.MASJID_KAS) {
+    return ['ID Transaksi', 'Tanggal', 'Tipe (Masuk/Keluar)', 'Kantong Dana', 'Kategori', 'Uraian / Judul', 'Donatur / Penerima', 'Nominal (Rp)', 'Metode Bayar', 'Keterangan'];
+  } else if (name === SHEET_NAMES.MASJID_ASET) {
+    return ['ID Aset', 'Kode', 'Nama Barang / Fasilitas', 'Kategori', 'Jumlah / Unit', 'Kondisi', 'Lokasi Penyimpanan', 'Tahun Pengadaan', 'Sumber Dana', 'Keterangan Spesifikasi'];
   }
   return [];
 }
@@ -298,6 +373,10 @@ function fetchAllDataFromSheets() {
   const settings = {};
   let blocks = null;
   let categories = null;
+  let masjidSettings = null;
+  let masjidAdmin = null;
+  let masjidTransactions = null;
+  let masjidAssets = null;
 
   if (settingsSheet && settingsSheet.getLastRow() > 1) {
     const sRows = settingsSheet.getRange(2, 1, settingsSheet.getLastRow() - 1, 2).getValues();
@@ -308,6 +387,14 @@ function fetchAllDataFromSheets() {
           try { blocks = JSON.parse(row[1]); } catch(e){}
         } else if (key === '_categories_json') {
           try { categories = JSON.parse(row[1]); } catch(e){}
+        } else if (key === '_masjid_settings_json') {
+          try { masjidSettings = JSON.parse(row[1]); } catch(e){}
+        } else if (key === '_masjid_admin_json') {
+          try { masjidAdmin = JSON.parse(row[1]); } catch(e){}
+        } else if (key === '_masjid_transactions_json') {
+          try { masjidTransactions = JSON.parse(row[1]); } catch(e){}
+        } else if (key === '_masjid_assets_json') {
+          try { masjidAssets = JSON.parse(row[1]); } catch(e){}
         } else {
           let val = row[1];
           if (typeof val === 'string' && !isNaN(val) && val.trim() !== '') {
@@ -335,7 +422,7 @@ function fetchAllDataFromSheets() {
         if (row[15]) {
           try { familyMembers = JSON.parse(row[15]); } catch(e) {}
         }
-        if (!familyMembers || familyMembers.length === 0) {
+        if (!familyMembers || !Array.isArray(familyMembers) || familyMembers.length === 0) {
           familyMembers = [
             {
               id: `${id}-fm-1`,
@@ -350,6 +437,9 @@ function fetchAllDataFromSheets() {
           ];
         }
 
+        const rawJumlah = parseInt(row[8], 10);
+        const finalJumlah = Math.max(isNaN(rawJumlah) ? 1 : rawJumlah, (familyMembers ? familyMembers.length : 1));
+
         residents.push({
           id: id,
           nama: nama,
@@ -359,7 +449,7 @@ function fetchAllDataFromSheets() {
           noRumah: String(row[5] || '').trim(),
           alamat: String(row[6] || '').trim(),
           phone: String(row[7] || '').replace(/^'/, '').trim(),
-          jumlahAnggota: familyMembers.length || Number(row[8] || 1),
+          jumlahAnggota: finalJumlah,
           statusHunian: String(row[9] || 'Pemilik Tetap'),
           pekerjaan: String(row[10] || ''),
           statusAktif: row[11] === true || String(row[11]).toLowerCase() === 'true',
@@ -377,9 +467,19 @@ function fetchAllDataFromSheets() {
   const txSheet = activeSS.getSheetByName(SHEET_NAMES.TRANSAKSI);
   const transactions = [];
   if (txSheet && txSheet.getLastRow() > 1) {
-    const tRows = txSheet.getRange(2, 1, txSheet.getLastRow() - 1, 14).getValues();
+    const maxCols = Math.max(15, txSheet.getLastColumn());
+    const tRows = txSheet.getRange(2, 1, txSheet.getLastRow() - 1, maxCols).getValues();
     tRows.forEach(row => {
       if (row[0]) {
+        const rowId = String(row[0]).toUpperCase();
+        const kat = String(row[4] || '').toLowerCase();
+        const jud = String(row[5] || '').toLowerCase();
+        const isMasjid = rowId.startsWith('MSJ-') || rowId.startsWith('MSJ_') ||
+          ['kotak amal', 'jariyah', 'infaq', 'infak', 'wakaf', 'marbot', 'muazin', 'masjid', 'zis', 'zakat', 'dkm', 'phbi'].some(function(kw) {
+            return kat.indexOf(kw) !== -1 || jud.indexOf(kw) !== -1;
+          });
+        if (isMasjid) return; // Abaikan transaksi kas masjid pada buku kas RT
+
         transactions.push({
           id: String(row[0]),
           tanggal: formatDate(row[1]),
@@ -394,7 +494,8 @@ function fetchAllDataFromSheets() {
           metode: String(row[10] || 'Kas Tunai'),
           status: String(row[11] || 'Approved'),
           kwitansi: String(row[12] || ''),
-          pencatat: String(row[13] || '')
+          pencatat: String(row[13] || ''),
+          buktiTransfer: String(row[14] || '').trim()
         });
       }
     });
@@ -500,6 +601,54 @@ function fetchAllDataFromSheets() {
     });
   }
 
+  // 8. Data Kas Masjid (Sheet Masjid_Kas)
+  const masjidKasSheet = activeSS.getSheetByName(SHEET_NAMES.MASJID_KAS);
+  if (masjidKasSheet && masjidKasSheet.getLastRow() > 1) {
+    const mkRows = masjidKasSheet.getRange(2, 1, masjidKasSheet.getLastRow() - 1, 10).getValues();
+    const sheetTxs = [];
+    mkRows.forEach(row => {
+      if (row[0]) {
+        sheetTxs.push({
+          id: String(row[0]),
+          tanggal: formatDate(row[1]),
+          tipe: String(row[2] || 'masuk'),
+          kantong: String(row[3] || 'Kas Umum'),
+          kategori: String(row[4] || ''),
+          uraian: String(row[5] || ''),
+          pihak: String(row[6] || ''),
+          nominal: Number(row[7] || 0),
+          metode: String(row[8] || 'Tunai'),
+          keterangan: String(row[9] || '')
+        });
+      }
+    });
+    masjidTransactions = sheetTxs;
+  }
+
+  // 9. Data Aset Masjid (Sheet Masjid_Aset)
+  const masjidAsetSheet = activeSS.getSheetByName(SHEET_NAMES.MASJID_ASET);
+  if (masjidAsetSheet && masjidAsetSheet.getLastRow() > 1) {
+    const maRows = masjidAsetSheet.getRange(2, 1, masjidAsetSheet.getLastRow() - 1, 10).getValues();
+    const sheetAssets = [];
+    maRows.forEach(row => {
+      if (row[0]) {
+        sheetAssets.push({
+          id: String(row[0]),
+          kode: String(row[1] || row[0]),
+          nama: String(row[2] || ''),
+          kategori: String(row[3] || ''),
+          jumlah: String(row[4] || ''),
+          kondisi: String(row[5] || 'Baik'),
+          lokasi: String(row[6] || ''),
+          tahun: String(row[7] || ''),
+          sumber: String(row[8] || ''),
+          keterangan: String(row[9] || '')
+        });
+      }
+    });
+    masjidAssets = sheetAssets;
+  }
+
   return {
     settings: Object.keys(settings).length > 0 ? settings : null,
     blocks: blocks,
@@ -509,7 +658,11 @@ function fetchAllDataFromSheets() {
     duesMatrix: Object.keys(duesMatrix).length > 0 ? duesMatrix : null,
     talangan: talangan,
     collectors: collectors,
-    setoranBlok: setoranBlok
+    setoranBlok: setoranBlok,
+    masjidSettings: masjidSettings,
+    masjidAdmin: masjidAdmin,
+    masjidTransactions: masjidTransactions,
+    masjidAssets: masjidAssets
   };
 }
 
@@ -567,7 +720,7 @@ function saveAllDataToSheets(data) {
             r.noRumah || '',
             r.alamat || '',
             "'" + (r.phone || ''),
-            r.jumlahAnggota || (r.familyMembers ? r.familyMembers.length : 1),
+            Math.max(Number(r.jumlahAnggota) || 1, (r.familyMembers ? r.familyMembers.length : 1)),
             r.statusHunian || 'Pemilik Tetap',
             r.pekerjaan || '',
             r.statusAktif !== false,
@@ -599,7 +752,8 @@ function saveAllDataToSheets(data) {
       
       const txMap = new Map();
       if (sheet.getLastRow() > 1) {
-        const existingTx = sheet.getRange(2, 1, sheet.getLastRow() - 1, 14).getValues();
+        const maxCols = Math.max(15, sheet.getLastColumn());
+        const existingTx = sheet.getRange(2, 1, sheet.getLastRow() - 1, maxCols).getValues();
         existingTx.forEach(row => {
           const id = String(row[0] || '').trim();
           if (id) txMap.set(id, row);
@@ -609,6 +763,14 @@ function saveAllDataToSheets(data) {
       data.transactions.forEach(t => {
         const id = String(t.id || '').trim();
         if (id) {
+          let buktiTransferUrl = t.buktiTransfer || t.buktiFoto || '';
+          if (buktiTransferUrl && buktiTransferUrl.startsWith('data:image/')) {
+            const cleanJudul = (t.judul || 'tx').replace(/[^a-zA-Z0-9]/g, '_');
+            buktiTransferUrl = uploadBase64ToDrive(buktiTransferUrl, 'Bukti_Transfer_' + cleanJudul + '_' + id, 'Bukti Transfer Iuran');
+            t.buktiTransfer = buktiTransferUrl;
+            t.buktiFoto = buktiTransferUrl;
+          }
+
           const row = [
             id,
             t.tanggal || '',
@@ -623,7 +785,8 @@ function saveAllDataToSheets(data) {
             t.metode || 'Kas Tunai',
             t.status || 'Approved',
             t.kwitansi || '',
-            t.pencatat || ''
+            t.pencatat || '',
+            buktiTransferUrl || ''
           ];
           txMap.set(id, row);
         }
@@ -632,9 +795,9 @@ function saveAllDataToSheets(data) {
       const combinedTx = Array.from(txMap.values());
       if (combinedTx.length > 0) {
         if (sheet.getLastRow() > 1) {
-          sheet.getRange(2, 1, sheet.getLastRow() - 1, 14).clearContent();
+          sheet.getRange(2, 1, sheet.getLastRow() - 1, 15).clearContent();
         }
-        sheet.getRange(2, 1, combinedTx.length, 14).setValues(combinedTx);
+        sheet.getRange(2, 1, combinedTx.length, 15).setValues(combinedTx);
       }
     }
   }
@@ -748,20 +911,34 @@ function saveAllDataToSheets(data) {
     }
   }
 
-  // 7. Simpan Pengaturan & Blok & Kategori
-  if (data.settings) {
+  // 7. Simpan Pengaturan & Blok & Kategori & Data Masjid
+  if (data.settings || data.masjidSettings) {
     const sheet = activeSS.getSheetByName(SHEET_NAMES.PENGATURAN);
     if (sheet) {
       ensureSheetHeadersOnly(sheet, SHEET_NAMES.PENGATURAN);
       const rows = [];
-      Object.keys(data.settings).forEach(k => {
-        rows.push([k, data.settings[k]]);
-      });
+      if (data.settings) {
+        Object.keys(data.settings).forEach(k => {
+          rows.push([k, data.settings[k]]);
+        });
+      }
       if (data.blocks && Array.isArray(data.blocks)) {
         rows.push(['_blocks_json', JSON.stringify(data.blocks)]);
       }
       if (data.categories) {
         rows.push(['_categories_json', JSON.stringify(data.categories)]);
+      }
+      if (data.masjidSettings) {
+        rows.push(['_masjid_settings_json', JSON.stringify(data.masjidSettings)]);
+      }
+      if (data.masjidAdmin) {
+        rows.push(['_masjid_admin_json', JSON.stringify(data.masjidAdmin)]);
+      }
+      if (data.masjidTransactions && Array.isArray(data.masjidTransactions)) {
+        rows.push(['_masjid_transactions_json', JSON.stringify(data.masjidTransactions)]);
+      }
+      if (data.masjidAssets && Array.isArray(data.masjidAssets)) {
+        rows.push(['_masjid_assets_json', JSON.stringify(data.masjidAssets)]);
       }
       if (rows.length > 0) {
         if (sheet.getLastRow() > 1) {
@@ -771,17 +948,70 @@ function saveAllDataToSheets(data) {
       }
     }
   }
+
+  // 8. Simpan Transaksi Kas Masjid (Sheet Masjid_Kas)
+  if (data.masjidTransactions !== undefined && Array.isArray(data.masjidTransactions)) {
+    const sheet = activeSS.getSheetByName(SHEET_NAMES.MASJID_KAS);
+    if (sheet) {
+      ensureSheetHeadersOnly(sheet, SHEET_NAMES.MASJID_KAS);
+      if (sheet.getLastRow() > 1) {
+        sheet.getRange(2, 1, sheet.getLastRow() - 1, 10).clearContent();
+      }
+      if (data.masjidTransactions.length > 0) {
+        const rows = data.masjidTransactions.map(t => [
+          t.id || '',
+          t.tanggal || '',
+          t.tipe || 'masuk',
+          t.kantong || 'Kas Umum',
+          t.kategori || '',
+          t.uraian || t.judul || '',
+          t.pihak || t.donatur || '',
+          Number(t.nominal || 0),
+          t.metode || 'Tunai',
+          t.keterangan || ''
+        ]);
+        sheet.getRange(2, 1, rows.length, 10).setValues(rows);
+      }
+    }
+  }
+
+  // 9. Simpan Inventaris & Aset Masjid (Sheet Masjid_Aset)
+  if (data.masjidAssets !== undefined && Array.isArray(data.masjidAssets)) {
+    const sheet = activeSS.getSheetByName(SHEET_NAMES.MASJID_ASET);
+    if (sheet) {
+      ensureSheetHeadersOnly(sheet, SHEET_NAMES.MASJID_ASET);
+      if (sheet.getLastRow() > 1) {
+        sheet.getRange(2, 1, sheet.getLastRow() - 1, 10).clearContent();
+      }
+      if (data.masjidAssets.length > 0) {
+        const rows = data.masjidAssets.map(a => [
+          a.id || '',
+          a.kode || a.id || '',
+          a.nama || '',
+          a.kategori || '',
+          a.jumlah || '',
+          a.kondisi || 'Baik',
+          a.lokasi || '',
+          a.tahun || '',
+          a.sumber || '',
+          a.keterangan || ''
+        ]);
+        sheet.getRange(2, 1, rows.length, 10).setValues(rows);
+      }
+    }
+  }
 }
 
 /**
- * Tambah baris transaksi kas langsung ke Google Sheets
+ * Tambah / Update baris transaksi kas langsung ke Google Sheets (Upsert)
  */
 function addTransactionRow(tx) {
   const activeSS = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = activeSS.getSheetByName(SHEET_NAMES.TRANSAKSI);
   if (!sheet) return;
   ensureSheetHeadersOnly(sheet, SHEET_NAMES.TRANSAKSI);
-  sheet.appendRow([
+
+  const rowData = [
     tx.id,
     tx.tanggal || '',
     tx.waktu || '10:00',
@@ -795,8 +1025,27 @@ function addTransactionRow(tx) {
     tx.metode || 'Kas Tunai',
     tx.status || 'Approved',
     tx.kwitansi || '',
-    tx.pencatat || ''
-  ]);
+    tx.pencatat || '',
+    tx.buktiTransfer || tx.buktiFoto || ''
+  ];
+
+  const lastRow = sheet.getLastRow();
+  let foundRow = -1;
+  if (lastRow > 1) {
+    const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i < ids.length; i++) {
+      if (String(ids[i][0]).trim() === String(tx.id).trim()) {
+        foundRow = i + 2;
+        break;
+      }
+    }
+  }
+
+  if (foundRow > 1) {
+    sheet.getRange(foundRow, 1, 1, rowData.length).setValues([rowData]);
+  } else {
+    sheet.appendRow(rowData);
+  }
 }
 
 /**
@@ -848,7 +1097,7 @@ function upsertResidentRow(resident) {
     resident.noRumah || '',
     resident.alamat || '',
     "'" + (resident.phone || ''),
-    resident.jumlahAnggota || (resident.familyMembers ? resident.familyMembers.length : 1),
+    Math.max(Number(resident.jumlahAnggota) || 1, (resident.familyMembers ? resident.familyMembers.length : 1)),
     resident.statusHunian || 'Pemilik Tetap',
     resident.pekerjaan || '',
     resident.statusAktif !== false,
@@ -1077,6 +1326,7 @@ function initializeAllSheets() {
     getOrCreateSubFolder(mainFolder, "Kartu Keluarga");
     getOrCreateSubFolder(mainFolder, "Foto KTP");
     getOrCreateSubFolder(mainFolder, "Bukti Setoran Kas");
+    getOrCreateSubFolder(mainFolder, "Bukti Transfer Iuran");
   } catch(e) {
     Logger.log("Peringatan Drive: " + e);
   }
@@ -1091,6 +1341,7 @@ function testDriveAuthorization() {
   getOrCreateSubFolder(mainFolder, "Kartu Keluarga");
   getOrCreateSubFolder(mainFolder, "Foto KTP");
   getOrCreateSubFolder(mainFolder, "Bukti Setoran Kas");
+  getOrCreateSubFolder(mainFolder, "Bukti Transfer Iuran");
   Logger.log("✅ Otorisasi Google Drive Aktif! Folder: " + mainFolder.getName());
   return "Otorisasi Google Drive Berhasil!";
 }
@@ -1173,4 +1424,108 @@ function getOrCreateSubFolder(parentFolder, subFolderName) {
     return subFolders.next();
   }
   return parentFolder.createFolder(subFolderName);
+}
+
+/**
+ * Tambah baris transaksi kas masjid langsung ke sheet Masjid_Kas
+ */
+function addMasjidTransactionRow(t) {
+  const activeSS = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = activeSS.getSheetByName(SHEET_NAMES.MASJID_KAS);
+  if (!sheet) return;
+  ensureSheetHeadersOnly(sheet, SHEET_NAMES.MASJID_KAS);
+  sheet.appendRow([
+    t.id || '',
+    t.tanggal || '',
+    t.tipe || 'masuk',
+    t.kantong || 'Kas Umum',
+    t.kategori || '',
+    t.uraian || t.judul || '',
+    t.pihak || t.donatur || '',
+    Number(t.nominal || 0),
+    t.metode || 'Tunai',
+    t.keterangan || ''
+  ]);
+}
+
+/**
+ * Kosongkan seluruh data transaksi kas & aset masjid di Google Sheets
+ */
+function resetMasjidSheetsData() {
+  const activeSS = SpreadsheetApp.getActiveSpreadsheet();
+  const kasSheet = activeSS.getSheetByName(SHEET_NAMES.MASJID_KAS);
+  if (kasSheet && kasSheet.getLastRow() > 1) {
+    kasSheet.getRange(2, 1, kasSheet.getLastRow() - 1, 10).clearContent();
+  }
+  const asetSheet = activeSS.getSheetByName(SHEET_NAMES.MASJID_ASET);
+  if (asetSheet && asetSheet.getLastRow() > 1) {
+    asetSheet.getRange(2, 1, asetSheet.getLastRow() - 1, 10).clearContent();
+  }
+}
+
+function deleteMasjidTransactionRow(id) {
+  const activeSS = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = activeSS.getSheetByName(SHEET_NAMES.MASJID_KAS);
+  if (!sheet) return;
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return;
+  const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+  const targetId = String(id || '').trim().toLowerCase();
+  for (let i = ids.length - 1; i >= 0; i--) {
+    if (String(ids[i][0] || '').trim().toLowerCase() === targetId) {
+      sheet.deleteRow(i + 2);
+      break;
+    }
+  }
+}
+
+function deleteMasjidAssetRow(id) {
+  const activeSS = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = activeSS.getSheetByName(SHEET_NAMES.MASJID_ASET);
+  if (!sheet) return;
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return;
+  const data = sheet.getRange(2, 1, lastRow - 1, 2).getValues();
+  const targetId = String(id || '').trim().toLowerCase();
+  for (let i = data.length - 1; i >= 0; i--) {
+    const colId = String(data[i][0] || '').trim().toLowerCase();
+    const colKode = String(data[i][1] || '').trim().toLowerCase();
+    if (colId === targetId || colKode === targetId) {
+      sheet.deleteRow(i + 2);
+      break;
+    }
+  }
+}
+
+function upsertMasjidAssetRow(asset) {
+  if (!asset || !asset.id) return;
+  const activeSS = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = activeSS.getSheetByName(SHEET_NAMES.MASJID_ASET);
+  if (!sheet) return;
+
+  const row = [
+    asset.id || '',
+    asset.kode || asset.id || '',
+    asset.nama || '',
+    asset.kategori || '',
+    asset.jumlah || '',
+    asset.kondisi || 'Baik',
+    asset.lokasi || '',
+    asset.tahun || '',
+    asset.sumber || '',
+    asset.keterangan || ''
+  ];
+
+  const lastRow = sheet.getLastRow();
+  if (lastRow > 1) {
+    const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    const targetId = String(asset.id || '').trim().toLowerCase();
+    for (let i = 0; i < ids.length; i++) {
+      if (String(ids[i][0] || '').trim().toLowerCase() === targetId) {
+        sheet.getRange(i + 2, 1, 1, row.length).setValues([row]);
+        return;
+      }
+    }
+  }
+  sheet.appendRow(row);
 }

@@ -1,0 +1,20 @@
+{
+  "name": "rukunku-tiaracandi3",
+  "version": "2.6.0",
+  "description": "Aplikasi Manajemen Warga, Keuangan RT 05 / RW 02, dan Administrasi Masjid Sabilillah Perum Tiara Candi 3 (PWA & Capacitor Android).",
+  "private": true,
+  "scripts": {
+    "prepare:www": "node scripts/prepare-www.js",
+    "cap:prepare": "node scripts/prepare-www.js",
+    "cap:init-android": "npm run prepare:www && npx cap add android",
+    "cap:sync": "npm run prepare:www && npx cap sync android",
+    "cap:open": "npx cap open android"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^6.0.0",
+    "@capacitor/cli": "^6.0.0"
+  },
+  "dependencies": {
+    "@capacitor/core": "^6.0.0"
+  }
+}

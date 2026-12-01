@@ -592,7 +592,42 @@ const DEFAULT_DATA = {
     { day: 12, label: "12", amountIn: 2450000, amountOut: 0, isHighlight: false },
     { day: 13, label: "13", amountIn: 1350000, amountOut: 0, isHighlight: false },
     { day: 14, label: "14", amountIn: 900000, amountOut: 1200000, isHighlight: false }
-  ]
+  ],
+
+  // =========================================================================
+  // MODUL KHUSUS: DASHBOARD KEUANGAN & ADMINISTRASI MASJID SABILILLAH
+  // =========================================================================
+  masjidSettings: {
+    namaMasjid: "Masjid Sabilillah",
+    tagline: "Dewan Kemakmuran Masjid (DKM) Masjid Sabilillah",
+    alamat: "Jl. Tiara Utama Blok A-B, Perumahan Tiara Candi 3",
+    kelurahan: "Sukamaju",
+    kecamatan: "Cilodong",
+    kota: "Kota Depok",
+    ketuaDkm: "H. Ahmad Fauzi",
+    bendahara: "H. Sudirman",
+    sekretaris: "Ust. M. Ridwan",
+    marbot: "Bpk. Subur & Bpk. Warsito",
+    nomorRekening: "BSI 712-345-6789 a.n DKM Masjid Sabilillah",
+    qrisUrl: "",
+    contactWa: "6281234567809",
+    saldoAwal: 0,
+    // Informasi Program Kotak Jariyah Keliling Ahad
+    jariyahJudul: "Kotak Jariyah Keliling Ahad",
+    jariyahWaktu: "Setiap hari Minggu pagi (07.00 - 08.30)",
+    jariyahDeskripsi: "Program rutin jemput jariyah warga lingkungan perumahan untuk operasional masjid & santunan dhuafa.",
+    jariyahJadwal: "Tiap Ahad Pagi",
+    jariyahPetugas: "Bpk. Subur & Bpk. Warsito (Blok A, B, C, D)"
+  },
+
+  masjidAdmin: {
+    username: "masjid",
+    password: "123"
+  },
+
+  masjidTransactions: [],
+
+  masjidAssets: []
 };
 
 // Storage helper functions
@@ -617,6 +652,9 @@ const DB = {
           data.residents.forEach(r => {
             if (!r.password) r.password = "123456";
             if (typeof r.fotoKk === 'undefined') r.fotoKk = "";
+            if (typeof r.familyMembers === 'string' && r.familyMembers.trim() !== '') {
+              try { r.familyMembers = JSON.parse(r.familyMembers); } catch(e) { r.familyMembers = []; }
+            }
             if (!r.familyMembers || !Array.isArray(r.familyMembers) || r.familyMembers.length === 0) {
               r.familyMembers = [
                 {
@@ -631,7 +669,7 @@ const DB = {
                 }
               ];
             }
-            r.jumlahAnggota = r.familyMembers.length;
+            r.jumlahAnggota = Math.max(Number(r.jumlahAnggota) || 1, (r.familyMembers ? r.familyMembers.length : 1));
           });
         }
 
@@ -654,6 +692,20 @@ const DB = {
           data.categories = JSON.parse(JSON.stringify(DEFAULT_DATA.categories));
         }
 
+        // Ensure masjid data exists
+        if (!data.masjidSettings) {
+          data.masjidSettings = JSON.parse(JSON.stringify(DEFAULT_DATA.masjidSettings));
+        }
+        if (!data.masjidAdmin) {
+          data.masjidAdmin = JSON.parse(JSON.stringify(DEFAULT_DATA.masjidAdmin));
+        }
+        if (!Array.isArray(data.masjidTransactions)) {
+          data.masjidTransactions = [];
+        }
+        if (!Array.isArray(data.masjidAssets)) {
+          data.masjidAssets = [];
+        }
+
         return data;
       }
     } catch (e) {
@@ -671,9 +723,14 @@ const DB = {
   save(data, options = {}) {
     try {
       localStorage.setItem(this.KEY, JSON.stringify(data));
-      // Auto-sync in background if Google Sheets is connected and skipSync is not set
-      if (!options.skipSync && window.CloudSync && typeof window.CloudSync.autoSyncBackground === 'function') {
-        window.CloudSync.autoSyncBackground();
+      // Auto-sync in background ke Supabase & Google Sheets jika aktif dan skipSync is not set
+      if (!options.skipSync) {
+        if (window.SupabaseSync && typeof window.SupabaseSync.autoSyncBackground === 'function') {
+          window.SupabaseSync.autoSyncBackground();
+        }
+        if (window.CloudSync && typeof window.CloudSync.autoSyncBackground === 'function') {
+          window.CloudSync.autoSyncBackground();
+        }
       }
       return true;
     } catch (e) {

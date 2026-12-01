@@ -1,0 +1,22 @@
+{
+  "appId": "id.rukunku.tiaracandi3",
+  "appName": "RukunKu",
+  "webDir": "www",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false,
+    "backgroundColor": "#f0f4f9"
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 1500,
+      "backgroundColor": "#0d9488",
+      "showSpinner": false
+    }
+  }
+}
