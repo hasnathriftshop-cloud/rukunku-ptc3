@@ -690,12 +690,14 @@ const App = {
     const isPengurus = AppState.currentRole === 'pengurus';
     const isPetugas = AppState.currentRole === 'petugas';
     const isWarga = !isMasjid && !isPengurus && !isPetugas;
+    const hideHeaderTools = isWarga || isMasjid;
     document.body.classList.toggle('role-warga', isWarga);
+    document.body.classList.toggle('role-masjid', isMasjid);
 
     const cloudSyncPill = document.getElementById('cloudSyncPill');
-    if (cloudSyncPill) cloudSyncPill.style.display = isWarga ? 'none' : '';
+    if (cloudSyncPill) cloudSyncPill.style.display = hideHeaderTools ? 'none' : '';
     const headerNotifBellBtn = document.getElementById('headerNotifBellBtn');
-    if (headerNotifBellBtn) headerNotifBellBtn.style.display = isWarga ? 'none' : '';
+    if (headerNotifBellBtn) headerNotifBellBtn.style.display = hideHeaderTools ? 'none' : '';
 
     const rolePillText = document.getElementById('rolePillText');
     const userNameDisplay = document.getElementById('userNameDisplay');
@@ -6539,14 +6541,16 @@ const App = {
             <span style="background: #f1f5f9; padding: 3px 8px; border-radius: 6px;">${t.metode || 'Tunai'}</span>
           </td>
           <td style="text-align: center; white-space: nowrap;">
-            ${isMasuk ? `
-              <button type="button" class="btn-outline-pill" style="font-size: 10.5px; padding: 3px 8px; color: #047857; border-color: #a7f3d0;" onclick="App.printKwitansiMasjid('${t.id}')" title="Cetak Kwitansi Infaq">
-                🧾 Kwitansi
+            <div class="table-actions" style="justify-content: center;">
+              ${isMasuk ? `
+                <button type="button" class="btn-icon-action" style="color: #047857; border-color: #a7f3d0; background: #ecfdf5;" onclick="App.printKwitansiMasjid('${t.id}')" title="Cetak Kwitansi Infaq" aria-label="Cetak Kwitansi Infaq">
+                  <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+                </button>
+              ` : ''}
+              <button type="button" class="btn-icon-action" style="color: #be123c; border-color: #fecdd3; background: #fff1f2;" onclick="App.deleteMasjidTransaction('${t.id}')" title="Hapus Transaksi" aria-label="Hapus Transaksi">
+                <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
               </button>
-            ` : ''}
-            <button type="button" class="btn-outline-pill" style="font-size: 10.5px; padding: 3px 8px; color: #be123c; border-color: #fecdd3;" onclick="App.deleteMasjidTransaction('${t.id}')" title="Hapus Transaksi">
-              🗑️
-            </button>
+            </div>
           </td>
         </tr>
       `;
@@ -7017,6 +7021,8 @@ const App = {
     if (koinEl) koinEl.value = '';
     const blokEl = document.getElementById('jariyahBlokInput');
     if (blokEl) blokEl.value = '';
+    const liveTotalEl = document.getElementById('jariyahLiveTotalBadge');
+    if (liveTotalEl) liveTotalEl.textContent = 'Total: Rp 0';
 
     this.setMasjidModalTipe(tipe, defaultKategori);
     modal.classList.add('active');
@@ -7033,16 +7039,8 @@ const App = {
     const katSelect = document.getElementById('masjidTxKategori');
 
     if (tipe === 'masuk') {
-      if (btnIn) {
-        btnIn.className = 'btn-teal-pill';
-        btnIn.style.background = '#047857';
-        btnIn.style.color = '#ffffff';
-      }
-      if (btnOut) {
-        btnOut.className = 'btn-outline-pill';
-        btnOut.style.background = 'transparent';
-        btnOut.style.color = '#be123c';
-      }
+      if (btnIn) btnIn.className = 'masjid-seg-btn active-in';
+      if (btnOut) btnOut.className = 'masjid-seg-btn';
       if (pihakLabel) pihakLabel.textContent = 'Nama Donatur / Penyetor Jemaah';
       if (titleEl) titleEl.textContent = 'Penerimaan Kas Masjid (Infaq & Donasi)';
 
@@ -7059,16 +7057,8 @@ const App = {
         `;
       }
     } else {
-      if (btnIn) {
-        btnIn.className = 'btn-outline-pill';
-        btnIn.style.background = 'transparent';
-        btnIn.style.color = '#047857';
-      }
-      if (btnOut) {
-        btnOut.className = 'btn-teal-pill';
-        btnOut.style.background = '#be123c';
-        btnOut.style.color = '#ffffff';
-      }
+      if (btnIn) btnIn.className = 'masjid-seg-btn';
+      if (btnOut) btnOut.className = 'masjid-seg-btn active-out';
       if (pihakLabel) pihakLabel.textContent = 'Nama Penerima / Toko / Marbot';
       if (titleEl) titleEl.textContent = 'Pencatatan Pengeluaran Kas Masjid';
 
@@ -7135,6 +7125,10 @@ const App = {
     const nomEl = document.getElementById('masjidTxNominal');
     if (nomEl && total > 0) {
       nomEl.value = total;
+    }
+    const liveTotalEl = document.getElementById('jariyahLiveTotalBadge');
+    if (liveTotalEl) {
+      liveTotalEl.textContent = `Total: ${Utils.formatRupiah(total)}`;
     }
 
     const petugas = (document.getElementById('jariyahPetugasInput')?.value || '').trim();
