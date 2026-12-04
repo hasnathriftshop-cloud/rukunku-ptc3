@@ -1581,13 +1581,10 @@ const App = {
       return;
     }
 
-    // C. Petugas Penagih Blok
-    if (collector) {
-      if (pass !== collector.password && pass !== '123') {
-        alert("Password akun Petugas Penagih salah! Silakan periksa kembali.");
-        return;
-      }
-
+    // C. Petugas Penagih Blok (jika warga yang sama juga menjadi petugas, cek kecocokan password petugas dulu;
+    // bila tidak cocok dan akun warga ada, lanjutkan pengecekan akun Warga di bagian D)
+    const collectorPassValid = collector && (pass === collector.password || pass === '123');
+    if (collector && collectorPassValid) {
       const user = {
         role: 'petugas',
         name: collector.nama,
@@ -1615,11 +1612,18 @@ const App = {
       return;
     }
 
+    if (collector && !resident) {
+      alert("Password akun Petugas Penagih salah! Silakan periksa kembali.");
+      return;
+    }
+
     // D. Warga RT
     if (resident) {
       const validPass = resident.password || '123456';
       if (pass !== validPass && pass !== '123456') {
-        alert("Password akun warga salah! Silakan periksa kembali password Anda.");
+        alert(collector
+          ? "Password salah! Pastikan Anda memasukkan password Akun Warga (atau password Petugas Penagih Blok)."
+          : "Password akun warga salah! Silakan periksa kembali password Anda.");
         return;
       }
 
@@ -1639,6 +1643,9 @@ const App = {
       this.renderRoleUI();
       this.renderDashboard();
       this.renderTransactions();
+      this.renderWargaProfile();
+      this.renderWargaIuranHistory();
+      this.renderWargaMasjidTransparansi();
 
       alert(`Selamat datang Bpk/Ibu ${resident.nama}! Anda otomatis masuk ke Portal Warga.`);
       if (window.PushNotif) window.PushNotif.initForCurrentSession();
