@@ -382,22 +382,25 @@ module.exports = async (req, res) => {
       return res.status(200).json(result);
     }
 
-    // 6. CRON / TRIGGER OTOMATIS TANGGAL 10 (Iuran Bulanan + Iuran Sosial)
-    if (action === 'cron-tgl10') {
+    // 6. CRON / TRIGGER OTOMATIS TANGGAL 1 & TANGGAL 10 (Iuran Bulanan + Iuran Sosial)
+    if (action === 'cron-tgl1' || action === 'cron-tgl10') {
+      const isTgl1 = action === 'cron-tgl1';
+      const minDay = isTgl1 ? 1 : 10;
+      const katReminder = isTgl1 ? 'tgl1_reminder' : 'tgl10_reminder';
       const wib = getWibNow();
       const force = req.query.force === '1' || (req.body && req.body.force);
-      if (!force && wib.day < 10) {
+      if (!force && wib.day < minDay) {
         return res.status(200).json({
           ok: true,
           skipped: true,
-          reason: `Sekarang tanggal ${wib.day} WIB (belum tanggal 10).`
+          reason: `Sekarang tanggal ${wib.day} WIB (belum tanggal ${minDay}).`
         });
       }
 
       // Cek agar cron otomatis tidak mengirim dobel di bulan yang sama
       if (!force) {
         const dupCheck = await supaFetch(
-          `rt_notifications?kategori=eq.tgl10_reminder&periode_bulan=eq.${wib.month}&periode_tahun=eq.${wib.year}&limit=1`
+          `rt_notifications?kategori=eq.${katReminder}&periode_bulan=eq.${wib.month}&periode_tahun=eq.${wib.year}&limit=1`
         );
         if (dupCheck.isMissingTable) {
           return res.status(200).json({ ok: false, needsSqlSetup: true });
@@ -406,7 +409,7 @@ module.exports = async (req, res) => {
           return res.status(200).json({
             ok: true,
             skipped: true,
-            reason: `Pengingat otomatis tanggal 10 untuk bulan ${wib.month}/${wib.year} sudah terkirim.`
+            reason: `Pengingat otomatis tanggal ${minDay} untuk bulan ${wib.month}/${wib.year} sudah terkirim.`
           });
         }
       }
@@ -445,8 +448,12 @@ module.exports = async (req, res) => {
           if (!sosialPaid) { items.push(`Sosial Rp ${sosialFee.toLocaleString('id-ID')}`); total += sosialFee; }
           targets.push({
             residentId: r.id,
-            title: `Pengingat Iuran RT • Tgl 10 ${monthName}`,
-            body: `Yth. Bpk/Ibu ${r.nama} (${r.blok || ''} ${r.no_rumah || ''}), sampai tgl ${wib.day} ${monthName} ${wib.year} belum tercatat pembayaran ${items.join(' + ')} (Total Rp ${total.toLocaleString('id-ID')}).`
+            title: isTgl1
+              ? `Tagihan Iuran RT • ${monthName} ${wib.year}`
+              : `Pengingat Iuran RT • Tgl 10 ${monthName}`,
+            body: isTgl1
+              ? `Yth. Bpk/Ibu ${r.nama} (${r.blok || ''} ${r.no_rumah || ''}), tagihan bulan ${monthName} ${wib.year}: ${items.join(' + ')} (Total Rp ${total.toLocaleString('id-ID')}). Ketuk untuk pembayaran.`
+              : `Yth. Bpk/Ibu ${r.nama} (${r.blok || ''} ${r.no_rumah || ''}), sampai tgl ${wib.day} ${monthName} ${wib.year} belum tercatat pembayaran ${items.join(' + ')} (Total Rp ${total.toLocaleString('id-ID')}).`
           });
         }
       }
@@ -456,14 +463,14 @@ module.exports = async (req, res) => {
       }
 
       const result = await dispatchToSubscriptions({
-        title: `Pengingat Iuran RT • Jatuh Tempo Tgl 10 ${monthName}`,
-        body: `Hingga tgl ${wib.day} ${monthName} ${wib.year}, tercatat iuran bulanan/sosial Anda belum lunas. Mohon segera lakukan pembayaran atau konfirmasi di aplikasi RukunKu.`,
+        title: isTgl1 ? `Tagihan Iuran RT • ${monthName} ${wib.year}` : `Pengingat Iuran RT • Jatuh Tempo Tgl 10 ${monthName}`,
+        body: `Tagihan Iuran Bulanan & Sosial ${monthName} ${wib.year} tersedia. Mohon lakukan pembayaran atau konfirmasi melalui aplikasi RukunKu.`,
         url: '/?tab=warga-iuran',
-        kategori: 'tgl10_reminder',
+        kategori: katReminder,
         targets,
         periodeBulan: wib.month,
         periodeTahun: wib.year,
-        sentBy: 'Sistem Otomatis Tgl 10',
+        sentBy: isTgl1 ? 'Sistem Otomatis Tgl 1' : 'Sistem Otomatis Tgl 10',
         sentRole: 'system'
       });
 

@@ -1,6 +1,10 @@
 {
   "crons": [
     {
+      "path": "/api/push?action=cron-tgl1",
+      "schedule": "0 1 1 * *"
+    },
+    {
       "path": "/api/push?action=cron-tgl10",
       "schedule": "0 1 10 * *"
     }

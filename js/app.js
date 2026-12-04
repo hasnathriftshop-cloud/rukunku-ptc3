@@ -2212,7 +2212,7 @@ const App = {
                 📋 Lembar Tagihan Blok
               </button>
               <button class="btn-outline-pill" style="border-color: #f59e0b; color: #b45309; font-weight: 700; background: #fffbeb;" onclick="PushNotif.openPushReminderModal()">
-                🔔 Kirim Notif Tgl 10
+                🔔 Kirim Notif HP
               </button>
               <button class="btn-outline-pill" style="border-color: #0d9488; color: #0d9488; font-weight: 700; background: #fff;" onclick="App.switchTab('setoran-blok')">
                 📤 Setor Kas ke Bendahara

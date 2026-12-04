@@ -131,13 +131,14 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
           await this.registerNativePush({ silent: true });
         }
       } else if ('serviceWorker' in navigator && 'PushManager' in window && this.getPermissionStatus() === 'granted') {
-        await this.syncExistingPwaSubscription({ silent: true });
+        await this.syncExistingPwaSubscription({ silent: false });
       }
 
-      // Cek notifikasi terbaru & jadwal pengingat lokal tanggal 10 untuk warga
+      // Cek notifikasi terbaru & jadwal pengingat otomatis tanggal 1 / 10 untuk warga
       if (window.AppState?.currentRole === 'warga') {
         await this.fetchLatestWargaNotifications();
-        await this.checkAndScheduleTanggal10Reminder();
+        await this.checkAndScheduleMonthlyReminders();
+        this.refreshWargaCard();
       }
     } catch (e) {
       console.warn('[PushNotif] init warning:', e);
@@ -451,6 +452,10 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
   },
 
   async checkAndScheduleTanggal10Reminder() {
+    return this.checkAndScheduleMonthlyReminders();
+  },
+
+  async checkAndScheduleMonthlyReminders() {
     const app = window.App;
     const state = window.AppState;
     if (!app || state?.currentRole !== 'warga' || !state.currentResidentId) return;
@@ -469,7 +474,7 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
     const monthlyFee = Number(app.data?.settings?.iuranWajibBulanan) || 50000;
     const sosialFee = Number(app.data?.settings?.iuranSosialKematian) || 5000;
 
-    // Untuk APK Android: jadwalkan/batalkan pengingat lokal tanggal 10 jam 08:00
+    // Untuk APK Android (bila digunakan): jadwalkan/batalkan pengingat lokal tanggal 1 bulan berikutnya jam 08:00
     const LocalNotifications = this.isNativeApk() ? window.Capacitor?.Plugins?.LocalNotifications : null;
     const notifScheduleId = curYear * 100 + curMonth;
 
@@ -486,12 +491,16 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
     let total = 0;
     if (stW !== 'Lunas') { parts.push(`Bulanan Rp ${monthlyFee.toLocaleString('id-ID')}`); total += monthlyFee; }
     if (stS !== 'Lunas') { parts.push(`Sosial Rp ${sosialFee.toLocaleString('id-ID')}`); total += sosialFee; }
-    const msgTitle = `Pengingat Iuran RT • Tgl 10 ${curMonthName}`;
+    const msgTitle = curDay >= 10
+      ? `Pengingat Iuran RT • Tgl 10 ${curMonthName}`
+      : `Tagihan Iuran RT • ${curMonthName} ${curYear}`;
     const msgBody = `Iuran ${curMonthName} ${curYear} (${parts.join(' + ')}) sebesar Rp ${total.toLocaleString('id-ID')} belum tercatat lunas. Ketuk untuk bayar / konfirmasi.`;
 
-    if (LocalNotifications && curDay < 10 && this.getPermissionStatus() === 'granted') {
+    if (LocalNotifications && this.getPermissionStatus() === 'granted') {
       try {
-        const atDate = new Date(curYear, curMonth - 1, 10, 8, 0, 0);
+        const nextMonth = curMonth === 12 ? 0 : curMonth;
+        const nextYear = curMonth === 12 ? curYear + 1 : curYear;
+        const atDate = new Date(nextYear, nextMonth, 1, 8, 0, 0);
         await this.ensureAndroidChannel();
         await LocalNotifications.schedule({
           notifications: [{
@@ -504,17 +513,18 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
           }]
         });
       } catch (e) {
-        console.warn('[PushNotif] Schedule tgl 10 skip:', e);
+        console.warn('[PushNotif] Schedule tgl 1 skip:', e);
       }
     }
 
-    // Jika sudah tanggal >= 10 dan warga mengizinkan notif, ingatkan maksimal 1x/hari saat app aktif
-    if (curDay >= 10 && this.getPermissionStatus() === 'granted') {
-      const todayKey = `${curYear}-${curMonth}-${curDay}-${state.currentResidentId}`;
+    // Jika memasuki bulan berjalan (tgl 1 s.d akhir bulan) & belum diingatkan bulan/fase ini -> ingatkan 1x saat warga membuka app
+    if (this.getPermissionStatus() === 'granted') {
+      const phase = curDay >= 10 ? 'tgl10' : 'tgl1';
+      const monthPhaseKey = `${curYear}-${curMonth}-${phase}-${state.currentResidentId}`;
       const lastKey = localStorage.getItem(this.DAILY_LOCAL_REMIND_KEY);
-      if (lastKey !== todayKey) {
-        localStorage.setItem(this.DAILY_LOCAL_REMIND_KEY, todayKey);
-        await this.showDeviceNotification(msgTitle, msgBody);
+      if (lastKey !== monthPhaseKey) {
+        localStorage.setItem(this.DAILY_LOCAL_REMIND_KEY, monthPhaseKey);
+        await this.showDeviceNotification(msgTitle, msgBody, '/?tab=warga-iuran', { tag: `rukunku-${curYear}-${curMonth}-${phase}` });
       }
     }
   },
@@ -560,16 +570,22 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
   },
 
   refreshWargaCard() {
+    const html = this.buildWargaNotifCardHtml();
     const slot = document.getElementById('wargaPushNotifSlot');
-    if (slot) slot.innerHTML = this.buildWargaNotifCardHtml();
+    if (slot) {
+      slot.innerHTML = html;
+      slot.style.display = html ? '' : 'none';
+    }
     const profSlot = document.getElementById('wargaProfileNotifSlot');
-    if (profSlot) profSlot.innerHTML = this.buildWargaNotifCardHtml();
+    if (profSlot) {
+      profSlot.innerHTML = html;
+      profSlot.style.display = html ? '' : 'none';
+    }
   },
 
   buildWargaNotifCardHtml() {
     const perm = this.getPermissionStatus();
     const subscribed = this.isSubscribed();
-    const platformLabel = this.isNativeApk() ? 'APK Android' : 'Aplikasi HP (PWA)';
 
     let noticesHtml = '';
     if (Array.isArray(this._inAppNotices) && this._inAppNotices.length > 0) {
@@ -586,21 +602,9 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
       `;
     }
 
-    if (perm === 'granted' && subscribed) {
-      const fbHtml = this._lastTestFeedback || '';
-      return `
-        <div class="warga-push-card is-active">
-          <div class="warga-push-card-row">
-            <div>
-              <div class="warga-push-title">🔔 Notifikasi ${platformLabel} Aktif</div>
-              <div class="warga-push-desc">Pengingat Iuran Bulanan (Rp 50rb), Sosial (Rp 5rb) & teguran Tgl 10 otomatis masuk ke HP Anda.</div>
-            </div>
-            <button type="button" class="btn-outline-pill warga-push-btn" onclick="PushNotif.testLocalNotification()">Uji Notif</button>
-          </div>
-          <div data-push-test-feedback style="display:${fbHtml ? 'block' : 'none'}; font-size:11.5px; line-height:1.45; background:#ffffff; border:1px solid #a7f3d0; border-radius:10px; padding:8px 10px;">${fbHtml}</div>
-          ${noticesHtml}
-        </div>
-      `;
+    // Jika warga sudah mengaktifkan notifikasi, sembunyikan kartu aktivasi & uji coba agar layar lebih bersih
+    if (perm === 'granted') {
+      return noticesHtml;
     }
 
     if (perm === 'denied') {
@@ -609,7 +613,7 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
           <div class="warga-push-card-row">
             <div>
               <div class="warga-push-title">🔕 Notifikasi HP Masih Diblokir</div>
-              <div class="warga-push-desc">Buka Setelan Situs / Izin Aplikasi HP &gt; ubah Notifikasi menjadi <strong>Izinkan</strong> agar pengingat Tgl 10 tidak terlewat.</div>
+              <div class="warga-push-desc">Buka Setelan Situs / Izin Aplikasi HP &gt; ubah Notifikasi menjadi <strong>Izinkan</strong> agar pengingat otomatis setiap tanggal 1 tidak terlewat.</div>
             </div>
           </div>
           ${noticesHtml}
@@ -623,7 +627,7 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
           <div class="warga-push-card-row">
             <div>
               <div class="warga-push-title">📲 Install ke Layar Utama untuk Notifikasi HP</div>
-              <div class="warga-push-desc">Di iPhone/iPad (iOS 16.4+), pilih <strong>Share &gt; Tambah ke Layar Utama</strong> lalu buka dari ikon RukunKu untuk mengaktifkan notifikasi.</div>
+              <div class="warga-push-desc">Di iPhone/iPad (iOS 16.4+), pilih <strong>Share &gt; Tambah ke Layar Utama</strong> lalu buka dari ikon RukunKu untuk mengaktifkan notifikasi otomatis setiap tanggal 1.</div>
             </div>
           </div>
           ${noticesHtml}
@@ -636,7 +640,7 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
         <div class="warga-push-card-row">
           <div>
             <div class="warga-push-title">🔔 Aktifkan Notifikasi Pengingat Iuran di HP</div>
-            <div class="warga-push-desc">Terima pemberitahuan pop-up otomatis di HP untuk Iuran Bulanan, Sosial & pengingat tanggal 10 walau aplikasi ditutup.</div>
+            <div class="warga-push-desc">Terima pemberitahuan otomatis setiap <strong>tanggal 1</strong> untuk Iuran Bulanan (Rp 50rb) &amp; Sosial (Rp 5rb) walau aplikasi ditutup.</div>
           </div>
           <button type="button" class="btn-teal-pill warga-push-btn" onclick="PushNotif.enableNotifications()">Aktifkan</button>
         </div>
@@ -738,20 +742,11 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
       subMap.set(String(s.resident_id), arr);
     });
 
-    const isTgl10OrLater = todayDay >= 10;
-    const dateBanner = isTgl10OrLater
-      ? `<div style="background:#fef3c7; border:1px solid #f59e0b; color:#92400e; border-radius:12px; padding:10px 14px; font-size:12.5px; margin-bottom:12px;">
-           <strong>⏰ Memasuki / Melewati Tanggal 10 (Tgl ${todayDay} ${curMonthName}):</strong><br>
-           Terdapat <strong>${unpaidList.length} KK</strong> belum lunas Iuran Bulanan / Sosial. Siap kirim notifikasi pengingat ke HP warga!
-         </div>`
-      : `<div style="background:#eff6ff; border:1px solid #93c5fd; color:#1e40af; border-radius:12px; padding:10px 14px; font-size:12.5px; margin-bottom:12px;">
-           <strong>📅 Hari ini tanggal ${todayDay} ${monthNames[now.getMonth()]} (Belum Tanggal 10):</strong><br>
-           Aturan pengingat otomatis berjalan mulai <strong>tanggal 10 jam 08.00 WIB</strong>. Untuk mengirim lebih awal / uji coba, centang opsi kirim manual di bawah.
-           <label style="display:flex; align-items:center; gap:8px; margin-top:8px; font-weight:700; cursor:pointer;">
-             <input type="checkbox" id="chkForceEarlyPush" checked style="width:16px; height:16px; accent-color:#0f766e;">
-             <span>Kirim pengingat sekarang walau belum tanggal 10</span>
-           </label>
-         </div>`;
+    const dateBanner = `
+      <div style="background:#f0fdfa; border:1px solid #5eead4; color:#115e59; border-radius:12px; padding:10px 14px; font-size:12.5px; margin-bottom:12px;">
+        <strong>📅 Jadwal Otomatis Tanggal 1 &amp; Kirim Manual Kapan Saja:</strong><br>
+        Sistem otomatis mengirim pengingat iuran setiap <strong>tanggal 1 (08.00 WIB)</strong> dan susulan tanggal 10 ke HP warga yang belum lunas. Pengurus &amp; Petugas juga dapat langsung mengirim notifikasi pembayaran kapan saja lewat menu ini sebagai alternatif selain WhatsApp.
+      </div>`;
 
     let sqlNotice = '';
     if (this._statusCache && this._statusCache.needsSqlSetup) {
@@ -765,7 +760,7 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
       `;
     }
 
-    const defaultTitle = `Pengingat Iuran RT • Tgl 10 ${curMonthName}`;
+    const defaultTitle = `Pengingat Iuran RT • ${curMonthName} ${curYear}`;
     const titleVal = document.getElementById('pushReminderTitleInput')?.value || defaultTitle;
 
     const listRowsHtml = unpaidList.length === 0
@@ -847,11 +842,6 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
     const app = window.App;
     const now = new Date();
     const todayDay = now.getDate();
-    const forceEarly = document.getElementById('chkForceEarlyPush')?.checked;
-    if (todayDay < 10 && !forceEarly) {
-      alert(`Hari ini masih tanggal ${todayDay}. Centang opsi "Kirim pengingat sekarang walau belum tanggal 10" jika ingin mengirim lebih awal.`);
-      return;
-    }
 
     const curYear = window.AppState?.selectedYear || now.getFullYear();
     const curMonth = window.AppState?.selectedMonth || (now.getMonth() + 1);
@@ -871,7 +861,7 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
     }
 
     const customTitle = (document.getElementById('pushReminderTitleInput')?.value || '').trim() ||
-      `Pengingat Iuran RT • Tgl 10 ${curMonthName}`;
+      `Pengingat Iuran RT • ${curMonthName} ${curYear}`;
 
     const targets = items.map(it => ({
       residentId: it.resident.id,
