@@ -140,6 +140,17 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
         await this.checkAndScheduleMonthlyReminders();
         this.refreshWargaCard();
       }
+
+      // Sinkronkan ulang subscription saat warga membuka kembali aplikasi (jika permission sudah granted)
+      if (!this._visibilitySyncBound && 'visibilitychange' in document) {
+        this._visibilitySyncBound = true;
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible' && window.AppState?.currentRole === 'warga' && this.getPermissionStatus() === 'granted') {
+            this.syncExistingPwaSubscription({ silent: false }).catch(() => {});
+            this.fetchLatestWargaNotifications().catch(() => {});
+          }
+        });
+      }
     } catch (e) {
       console.warn('[PushNotif] init warning:', e);
     }
@@ -768,9 +779,9 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
       : unpaidList.map(item => {
           const plats = subMap.get(String(item.resident.id)) || [];
           const badges = [];
-          if (plats.includes('pwa')) badges.push('<span class="push-dev-badge is-pwa">📱 PWA</span>');
-          if (plats.includes('android')) badges.push('<span class="push-dev-badge is-apk">🤖 APK</span>');
-          if (badges.length === 0) badges.push('<span class="push-dev-badge is-inapp">🔔 In-App</span>');
+          if (plats.includes('pwa')) badges.push('<span class="push-dev-badge is-pwa">✅ Push HP Aktif (PWA)</span>');
+          if (plats.includes('android')) badges.push('<span class="push-dev-badge is-apk">✅ Push HP Aktif (APK)</span>');
+          if (badges.length === 0) badges.push('<span class="push-dev-badge is-inapp">ℹ️ Warga belum aktifkan notif HP (masuk ke Inbox Aplikasi)</span>');
           return `
             <div class="push-target-row">
               <div style="min-width:0;">
@@ -782,7 +793,7 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
                 </div>
                 <div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:4px;">${badges.join('')}</div>
               </div>
-              <button type="button" class="btn-outline-pill" style="padding:6px 12px; font-size:11.5px; white-space:nowrap;" onclick="PushNotif.sendToTargets(['${item.resident.id}'])">
+              <button type="button" class="btn-outline-pill" style="padding:6px 12px; font-size:11.5px; white-space:nowrap; border-color:#0d9488; color:#0f766e; font-weight:700;" onclick="PushNotif.sendToTargets(['${item.resident.id}'])">
                 🔔 Kirim
               </button>
             </div>
@@ -901,9 +912,16 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
       }
 
       if (result?.ok) {
+        const pwaSent = result.pwaSent || 0;
+        const pwaTargeted = result.pwaTargeted || 0;
+        const fcmSent = result.fcmSent || 0;
+        const fcmTargeted = result.fcmTargeted || 0;
+        const hintHtml = (pwaSent + fcmSent) === 0
+          ? '<div style="margin-top:6px; font-size:11.5px; color:#9a3412;">💡 <strong>Info:</strong> Status warga tersebut masih <em>belum aktifkan notif HP</em>, sehingga pesan hanya masuk ke Inbox di dalam aplikasi. Minta warga membuka aplikasi RukunKu di HP-nya 1x (dengan notifikasi diizinkan) agar status berubah menjadi <strong>Push HP Aktif</strong>.</div>'
+          : '';
         const msg = `✅ Notifikasi dikirim untuk <strong>${items.length} KK</strong>! ` +
-          `(Push PWA terkirim: <strong>${result.pwaSent || 0}/${result.pwaTargeted || 0}</strong>, ` +
-          `Push APK FCM: <strong>${result.fcmSent || 0}/${result.fcmTargeted || 0}</strong>, tersimpan di inbox aplikasi warga).`;
+          `(Push HP PWA terkirim: <strong>${pwaSent}/${pwaTargeted}</strong>, ` +
+          `Push APK: <strong>${fcmSent}/${fcmTargeted}</strong>, tersimpan di inbox aplikasi warga).${hintHtml}`;
         if (feedbackEl) {
           feedbackEl.innerHTML = `<div style="background:#ecfdf5; border:1px solid #6ee7b7; color:#065f46; padding:10px 12px; border-radius:10px;">${msg}</div>`;
         }

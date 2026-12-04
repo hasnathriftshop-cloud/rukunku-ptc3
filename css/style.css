@@ -5293,8 +5293,11 @@ body:not(.role-pengurus):not(.role-petugas) .pengurus-petugas-only {
 }
 
 .push-dev-badge.is-inapp {
-  background: #e2e8f0;
-  color: #475569;
+  background: transparent;
+  color: #64748b;
+  padding: 2px 0;
+  font-weight: 500;
+  font-size: 11px;
 }
 
 

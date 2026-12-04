@@ -191,9 +191,19 @@ async function dispatchToSubscriptions({ title, body, url, kategori, targetResid
   }
 
   const allSubs = Array.isArray(subRes.data) ? subRes.data : [];
-  const matchedSubs = filterIds
+  const rawMatched = filterIds
     ? allSubs.filter(s => s.resident_id && filterIds.has(String(s.resident_id)))
     : allSubs;
+
+  // Deduplikasi per physical endpoint agar 1 HP tidak menerima notifikasi ganda
+  const seenEndpoints = new Set();
+  const matchedSubs = [];
+  for (const s of rawMatched) {
+    const epKey = s.endpoint || s.fcm_token || s.id;
+    if (seenEndpoints.has(epKey)) continue;
+    seenEndpoints.add(epKey);
+    matchedSubs.push(s);
+  }
 
   let pwaTargeted = 0;
   let pwaSent = 0;
@@ -317,7 +327,8 @@ module.exports = async (req, res) => {
       if (!endpoint) {
         return res.status(400).json({ ok: false, message: 'Endpoint / FCM token wajib diisi.' });
       }
-      const id = hashId(endpoint);
+      const ownerKey = body.residentId ? String(body.residentId) : (body.role || 'anon');
+      const id = hashId(`${endpoint}::${ownerKey}`);
       const row = {
         id,
         resident_id: body.residentId ? String(body.residentId) : null,
