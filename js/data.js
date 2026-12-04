@@ -14,8 +14,8 @@ const DEFAULT_DATA = {
     bendahara: "Ibu Siti Rahmawati",
     sekretaris: "Bpk. Arif Wijaya",
     contactWaKetua: "6281234567801",
-    iuranWajibBulanan: 150000,
-    iuranSosialKematian: 20000,
+    iuranWajibBulanan: 50000,
+    iuranSosialKematian: 5000,
     nomorRekeningRT: "BCA 873-019-2810 a/n KAS RT 05 TIARA CANDI 3"
   },
   
@@ -295,7 +295,7 @@ const DEFAULT_DATA = {
   categories: {
     masuk: [
       "Iuran Bulanan",
-      "Dana Kematian / Sosial",
+      "Iuran Sosial",
       "Donasi / Sumbangan Warga",
       "Iuran Acara / 17 Agustus",
       "Sewa Tenda & Fasilitas RT",
@@ -385,12 +385,12 @@ const DEFAULT_DATA = {
       tanggal: "2026-10-12",
       waktu: "20:00",
       tipe: "masuk",
-      kategori: "Dana Kematian / Sosial",
-      judul: "Dana Sosial Warga - Bpk. Wawan",
-      keterangan: "Partisipasi dana santunan sosial",
+      kategori: "Iuran Sosial",
+      judul: "Iuran Sosial Warga - Bpk. Wawan",
+      keterangan: "Iuran Sosial bulanan warga",
       residentId: "W-005",
       blok: "Blok B1/03",
-      nominal: 50000,
+      nominal: 5000,
       metode: "Transfer Mandiri",
       status: "Approved",
       kwitansi: "KW-2026-10-005",
@@ -576,6 +576,9 @@ const DEFAULT_DATA = {
     "W-012": { 1: "Lunas", 2: "Lunas", 3: "Lunas", 4: "Lunas", 5: "Lunas", 6: "Lunas", 7: "Lunas", 8: "Lunas", 9: "Lunas", 10: "Belum", 11: "Belum", 12: "Belum" }
   },
 
+  // Iuran Sosial Matrix Per Resident (Rp 5.000/bulan)
+  duesSosialMatrix: {},
+
   // Daily Cash Flow for Chart Bars (1 to 14 October matching the 14 bars in the screenshot)
   dailyFlowOctober: [
     { day: 1, label: "1", amountIn: 1500000, amountOut: 0, isHighlight: false },
@@ -687,9 +690,27 @@ const DB = {
           data.setoranBlok = Array.isArray(DEFAULT_DATA.setoranBlok) ? JSON.parse(JSON.stringify(DEFAULT_DATA.setoranBlok)) : [];
         }
 
-        // Ensure categories exist
         if (!data.categories || !Array.isArray(data.categories.masuk) || !Array.isArray(data.categories.keluar)) {
           data.categories = JSON.parse(JSON.stringify(DEFAULT_DATA.categories));
+        } else {
+          const idxLegacySosial = data.categories.masuk.indexOf("Dana Kematian / Sosial");
+          if (idxLegacySosial !== -1 && !data.categories.masuk.includes("Iuran Sosial")) {
+            data.categories.masuk[idxLegacySosial] = "Iuran Sosial";
+          } else if (!data.categories.masuk.includes("Iuran Sosial")) {
+            data.categories.masuk.splice(1, 0, "Iuran Sosial");
+          }
+        }
+
+        if (!data.duesSosialMatrix || typeof data.duesSosialMatrix !== 'object') {
+          data.duesSosialMatrix = {};
+        }
+
+        if (!data.settings) data.settings = { ...DEFAULT_DATA.settings };
+        if (!data.settings._sosialMigrated5k) {
+          if (!data.settings.iuranSosialKematian || Number(data.settings.iuranSosialKematian) === 20000) {
+            data.settings.iuranSosialKematian = 5000;
+          }
+          data.settings._sosialMigrated5k = true;
         }
 
         // Ensure masjid data exists

@@ -22,7 +22,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   
   <!-- Custom Modern Stylesheet -->
-  <link rel="stylesheet" href="css/style.css?v=20261201_06">
+  <link rel="stylesheet" href="css/style.css?v=20261204_01">
 </head>
 <body>
 
@@ -956,7 +956,7 @@
               <select id="filterKasCategory" class="select-filter" onchange="App.renderTransactions()">
                 <option value="all">Semua Kategori Transaksi</option>
                 <option value="Iuran Bulanan">Iuran Bulanan</option>
-                <option value="Dana Kematian / Sosial">Dana Kematian / Sosial</option>
+                <option value="Iuran Sosial">Iuran Sosial</option>
                 <option value="Honor Satpam & Keamanan">Honor Satpam & Keamanan</option>
                 <option value="Kebersihan & Truk Sampah">Kebersihan & Truk Sampah</option>
                 <option value="Perbaikan Fasilitas & Lampu Jalan">Perbaikan Fasilitas</option>
@@ -994,7 +994,7 @@
           <div class="page-title-row">
             <div>
               <h1 class="page-title" id="duesMatrixTitle">Matriks Iuran Bulanan 2026</h1>
-              <p class="page-subtitle">Status pembayaran iuran wajib bulanan Rp 150.000 / KK</p>
+              <p class="page-subtitle" id="duesMatrixSubtitle">Iuran Bulanan Rp 50.000 + Iuran Sosial Rp 5.000 / KK (2 ceklist per rumah)</p>
             </div>
             <div style="display: flex; gap: 10px;">
               <button class="btn-teal-pill pengurus-only" onclick="App.openWaReminderModal()">
@@ -1007,10 +1007,12 @@
           <div class="dues-legend-card">
             <div class="dues-legend-items">
               <span class="dues-legend-label"><strong>Keterangan:</strong></span>
+              <span class="dues-legend-chip"><span class="dues-type-badge is-wajib">B</span> Bulanan (Rp 50rb)</span>
+              <span class="dues-legend-chip"><span class="dues-type-badge is-sosial">S</span> Sosial (Rp 5rb)</span>
               <span class="dues-legend-chip"><span class="matrix-badge-lunas">✓</span> Lunas</span>
               <span class="dues-legend-chip"><span class="matrix-badge-lunas locked">✓ 🔒</span> Terkunci</span>
               <span class="dues-legend-chip"><span class="matrix-badge-pending">⏳</span> Pending</span>
-              <span class="dues-legend-chip"><span class="matrix-badge-belum">✗</span> Belum Bayar</span>
+              <span class="dues-legend-chip"><span class="matrix-badge-belum">✗</span> Belum</span>
             </div>
             <div class="pengurus-petugas-only dues-legend-note">
               🔒 <em>Status Lunas dikunci otomatis untuk Petugas demi keamanan kas. Koreksi hanya via Admin RT.</em>
@@ -1058,8 +1060,8 @@
               <!-- Filter status bulan berjalan -->
               <select id="duesStatusFilter" class="form-control dues-filter-select" onchange="App.onDuesStatusFilter(this.value)">
                 <option value="all">Semua Status</option>
-                <option value="lunas">Hanya Lunas</option>
-                <option value="belum">Belum Bayar</option>
+                <option value="lunas">Lunas Lengkap (B &amp; S)</option>
+                <option value="belum">Belum Lunas / Sebagian</option>
               </select>
 
               <!-- Badge Scope & KK Count -->
@@ -1176,7 +1178,7 @@
                 <option value="2027">Tahun 2027</option>
                 <option value="2028">Tahun 2028</option>
               </select>
-              <button class="btn-teal-pill" onclick="App.openModal('modalKonfirmasiWarga')">
+              <button class="btn-teal-pill" onclick="App.openWargaBayarModal()">
                 💳 Konfirmasi / Bayar Iuran
               </button>
             </div>
@@ -2275,7 +2277,34 @@
           <div style="font-size: 11px; color: #64748b; font-weight: bold;">REKENING RESMI <span class="display-rt-name">RT</span>:</div>
           <div style="font-size: 15px; font-weight: 800; color: #0f766e; margin-top: 4px;" class="display-rekening-rt">BCA: 873-019-2810</div>
           <div style="font-size: 12px; color: #334155;">a/n KAS <span class="display-rt-name">RT</span> <span class="display-perumahan"></span></div>
-          <div style="font-size: 12px; color: #64748b; margin-top: 6px;">Nominal Iuran Wajib: <strong id="displayIuranWajibModal">Rp 150.000 / bulan</strong></div>
+        </div>
+
+        <div class="warga-bayar-checklist">
+          <div style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 8px;">Pilih Jenis Iuran yang Dibayar:</div>
+          <label class="warga-bayar-item" for="chkBayarWajib">
+            <span class="warga-bayar-left">
+              <input type="checkbox" id="chkBayarWajib" checked onchange="App.updateWargaBayarTotal()">
+              <span>
+                <strong>Iuran Bulanan RT</strong>
+                <small id="statusBayarWajibNote" style="display: block; font-size: 11px; color: #64748b;">Wajib bulanan per KK/rumah</small>
+              </span>
+            </span>
+            <strong id="nominalBayarWajibLabel" style="color: #0f766e;">Rp 50.000</strong>
+          </label>
+          <label class="warga-bayar-item is-sosial" for="chkBayarSosial">
+            <span class="warga-bayar-left">
+              <input type="checkbox" id="chkBayarSosial" checked onchange="App.updateWargaBayarTotal()">
+              <span>
+                <strong>Iuran Sosial</strong>
+                <small id="statusBayarSosialNote" style="display: block; font-size: 11px; color: #64748b;">Dana sosial / duka warga</small>
+              </span>
+            </span>
+            <strong id="nominalBayarSosialLabel" style="color: #b45309;">Rp 5.000</strong>
+          </label>
+          <div class="warga-bayar-total-row">
+            <span>Total Pembayaran Dipilih:</span>
+            <strong id="wargaKonfirmasiTotalDisplay" style="font-size: 16px; color: #047857;">Rp 55.000</strong>
+          </div>
         </div>
 
         <div style="background: #f0fdfa; border: 1px solid #ccfbf1; border-radius: 10px; padding: 10px 14px; margin-top: 10px; display: flex; justify-content: space-between; align-items: center;">
@@ -2536,11 +2565,11 @@
           <div class="form-row">
             <div class="form-group">
               <label class="form-label">Iuran Wajib Bulanan (Rp) *</label>
-              <input type="number" id="setIuranBulanan" class="form-control" placeholder="150000" min="0" required>
+              <input type="number" id="setIuranBulanan" class="form-control" placeholder="50000" min="0" required>
             </div>
             <div class="form-group">
-              <label class="form-label">Iuran Sosial / Kematian (Rp)</label>
-              <input type="number" id="setIuranSosial" class="form-control" placeholder="20000" min="0">
+              <label class="form-label">Iuran Sosial / bulan (Rp)</label>
+              <input type="number" id="setIuranSosial" class="form-control" placeholder="5000" min="0">
             </div>
           </div>
         </div>
@@ -3353,11 +3382,11 @@
   <!-- Supabase Official JS SDK via CDN -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <!-- Scripts with cache-busting -->
-  <script src="js/data.js?v=20261201_06"></script>
-  <script src="js/supabase-sync.js?v=20261201_06"></script>
-  <script src="js/cloud-sync.js?v=20261201_06"></script>
-  <script src="js/report-pdf.js?v=20261201_06"></script>
-  <script src="js/app.js?v=20261201_06"></script>
+  <script src="js/data.js?v=20261204_01"></script>
+  <script src="js/supabase-sync.js?v=20261204_01"></script>
+  <script src="js/cloud-sync.js?v=20261204_01"></script>
+  <script src="js/report-pdf.js?v=20261204_01"></script>
+  <script src="js/app.js?v=20261204_01"></script>
 
   <script>
     // Set default date picker values to today (bulletproof ready check)

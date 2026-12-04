@@ -532,12 +532,20 @@ const App = {
   // =========================================================================
   // Multi-Tahun Otomatis (Multi-Year Engine)
   // =========================================================================
-  getDuesStatus(resId, year, month) {
+  isSosialTransaction(t) {
+    if (!t) return false;
+    if (t.jenisIuran === 'sosial') return true;
+    if (t.jenisIuran === 'wajib') return false;
+    const kat = String(t.kategori || '').toLowerCase();
+    return kat.includes('sosial') || kat.includes('kematian');
+  },
+
+  getDuesStatus(resId, year, month, jenis = 'wajib') {
     const yStr = String(year || AppState.selectedYear || new Date().getFullYear());
     const yNum = parseInt(yStr);
     const mNum = Number(month);
     const mStr = String(month);
-    const matrix = this.data?.duesMatrix || {};
+    const matrix = jenis === 'sosial' ? (this.data?.duesSosialMatrix || {}) : (this.data?.duesMatrix || {});
 
     let status = 'Belum';
 
@@ -546,25 +554,27 @@ const App = {
       const rm = matrix[yStr][resId];
       if (rm[mNum] !== undefined) status = rm[mNum];
       else if (rm[mStr] !== undefined) status = rm[mStr];
-    } else if (yStr === '2026' && matrix[resId]) {
+    } else if (jenis === 'wajib' && yStr === '2026' && matrix[resId]) {
       // 2. Cek fallback flat structure lama (khusus data existing 2026)
       const rm = matrix[resId];
       if (rm[mNum] !== undefined) status = rm[mNum];
       else if (rm[mStr] !== undefined) status = rm[mStr];
     }
 
-    // 3. Verifikasi Konsistensi Cerdas dengan Transaksi Kas Riil:
+    // 3. Verifikasi Konsistensi Cerdas dengan Transaksi Kas Riil (dibedakan Bulanan vs Sosial):
     if (Array.isArray(this.data?.transactions)) {
-      // Jika ada transaksi yang sudah berstatus 'Approved' untuk warga dan bulan ini -> PASTI LUNAS
-      const hasApprovedTx = this.data.transactions.some(t => 
-        t.residentId === resId &&
-        Number(t.periodeBulan) === mNum &&
-        Number(t.periodeTahun || 2026) === yNum &&
-        t.status === 'Approved'
-      );
+      const matchTx = (t, targetStatus) => {
+        if (t.residentId !== resId) return false;
+        if (Number(t.periodeBulan) !== mNum) return false;
+        if (Number(t.periodeTahun || 2026) !== yNum) return false;
+        if (t.status !== targetStatus) return false;
+        const isSos = this.isSosialTransaction(t);
+        return jenis === 'sosial' ? isSos : !isSos;
+      };
+
+      const hasApprovedTx = this.data.transactions.some(t => matchTx(t, 'Approved'));
       if (hasApprovedTx) {
         status = 'Lunas';
-        // Auto-heal matrix jika sempat tertinggal statusnya
         if (matrix[yStr] && matrix[yStr][resId]) {
           matrix[yStr][resId][mNum] = 'Lunas';
           matrix[yStr][resId][mStr] = 'Lunas';
@@ -572,14 +582,8 @@ const App = {
         return 'Lunas';
       }
 
-      // Jika matrix berstatus 'Belum', cek apakah ada transaksi 'Pending' yang sedang menunggu verifikasi
       if (status === 'Belum') {
-        const hasPendingTx = this.data.transactions.some(t => 
-          t.residentId === resId &&
-          Number(t.periodeBulan) === mNum &&
-          Number(t.periodeTahun || 2026) === yNum &&
-          t.status === 'Pending'
-        );
+        const hasPendingTx = this.data.transactions.some(t => matchTx(t, 'Pending'));
         if (hasPendingTx) {
           status = 'Pending';
         }
@@ -589,10 +593,20 @@ const App = {
     return status || 'Belum';
   },
 
-  setDuesStatus(resId, year, month, status) {
+  setDuesStatus(resId, year, month, status, jenis = 'wajib') {
     const yStr = String(year || AppState.selectedYear || new Date().getFullYear());
     const mNum = Number(month);
     const mStr = String(month);
+
+    if (jenis === 'sosial') {
+      if (!this.data.duesSosialMatrix) this.data.duesSosialMatrix = {};
+      if (!this.data.duesSosialMatrix[yStr]) this.data.duesSosialMatrix[yStr] = {};
+      if (!this.data.duesSosialMatrix[yStr][resId]) this.data.duesSosialMatrix[yStr][resId] = {};
+      this.data.duesSosialMatrix[yStr][resId][mNum] = status;
+      this.data.duesSosialMatrix[yStr][resId][mStr] = status;
+      return;
+    }
+
     if (!this.data.duesMatrix) this.data.duesMatrix = {};
     if (!this.data.duesMatrix[yStr]) this.data.duesMatrix[yStr] = {};
     if (!this.data.duesMatrix[yStr][resId]) this.data.duesMatrix[yStr][resId] = {};
@@ -845,8 +859,8 @@ const App = {
     document.getElementById('setBendahara').value = s.bendahara || '';
     document.getElementById('setSekretaris').value = s.sekretaris || '';
     document.getElementById('setRekeningRt').value = s.nomorRekeningRT || '';
-    document.getElementById('setIuranBulanan').value = s.iuranWajibBulanan || 150000;
-    document.getElementById('setIuranSosial').value = s.iuranSosialKematian || 20000;
+    document.getElementById('setIuranBulanan').value = s.iuranWajibBulanan || 50000;
+    document.getElementById('setIuranSosial').value = s.iuranSosialKematian || 5000;
     document.getElementById('setContactWa').value = s.contactWaKetua || '';
 
     this.openModal('modalPengaturanRT');
@@ -865,14 +879,17 @@ const App = {
       bendahara: document.getElementById('setBendahara').value.trim(),
       sekretaris: document.getElementById('setSekretaris').value.trim(),
       nomorRekeningRT: document.getElementById('setRekeningRt').value.trim(),
-      iuranWajibBulanan: parseInt(document.getElementById('setIuranBulanan').value) || 150000,
-      iuranSosialKematian: parseInt(document.getElementById('setIuranSosial').value) || 20000,
+      iuranWajibBulanan: parseInt(document.getElementById('setIuranBulanan').value) || 50000,
+      iuranSosialKematian: parseInt(document.getElementById('setIuranSosial').value) || 5000,
+      _sosialMigrated5k: true,
       contactWaKetua: document.getElementById('setContactWa').value.trim()
     };
 
     DB.save(this.data);
     this.updateSettingsUI();
     this.renderRoleUI();
+    this.renderDuesMatrix();
+    this.renderDashboard();
     this.renderFinancialReport();
     this.closeModal('modalPengaturanRT');
     alert("✅ Pengaturan RT & Lingkungan berhasil diperbarui!");
@@ -1031,7 +1048,7 @@ const App = {
       this.data.categories = {
         masuk: [
           "Iuran Bulanan",
-          "Dana Kematian / Sosial",
+          "Iuran Sosial",
           "Donasi / Sumbangan Warga",
           "Iuran Acara / 17 Agustus",
           "Sewa Tenda & Fasilitas RT",
@@ -2113,25 +2130,34 @@ const App = {
     if (wargaPersonalBox) {
       if (AppState.currentRole === 'warga') {
         const resident = this.data.residents.find(r => r.id === AppState.currentResidentId) || this.data.residents[0];
-        const duesStatus = resident ? this.getDuesStatus(resident.id, curYear, curMonth) : 'Belum';
-        
-        let badgeClass = 'badge-pending';
-        if (duesStatus === 'Lunas') badgeClass = 'badge-approved';
-        else if (duesStatus === 'Belum') badgeClass = 'badge-keluar';
+        const stWajib = resident ? this.getDuesStatus(resident.id, curYear, curMonth, 'wajib') : 'Belum';
+        const stSosial = resident ? this.getDuesStatus(resident.id, curYear, curMonth, 'sosial') : 'Belum';
+        const monthlyFee = Number(this.data.settings?.iuranWajibBulanan) || 50000;
+        const sosialFee = Number(this.data.settings?.iuranSosialKematian) || 5000;
+        const bothLunas = stWajib === 'Lunas' && stSosial === 'Lunas';
+
+        const getBadgeCls = (st) => st === 'Lunas' ? 'badge-approved' : (st === 'Pending' ? 'badge-pending' : 'badge-keluar');
 
         wargaPersonalBox.innerHTML = `
           <div style="background: #f0fdfa; border: 1px solid #ccfbf1; border-radius: 16px; padding: 16px 20px; margin-bottom: 22px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
             <div>
-              <div style="font-size: 11px; color: #0d9488; font-weight: bold; text-transform: uppercase; letter-spacing: 0.5px;">Tagihan Rumah Anda (${resident ? resident.alamat : '-'})</div>
-              <div style="font-size: 16px; font-weight: 800; color: #134e4a; margin-top: 4px;">
-                Iuran ${curMonthName} ${curYear}: <span class="badge-status ${badgeClass}">${duesStatus}</span>
+              <div style="font-size: 11px; color: #0d9488; font-weight: bold; text-transform: uppercase; letter-spacing: 0.5px;">Tagihan Rumah Anda (${resident ? resident.alamat : '-'}) • ${curMonthName} ${curYear}</div>
+              <div class="warga-dual-status-grid">
+                <div class="warga-dual-chip">
+                  <span>Iuran Bulanan (<strong>${ReportGenerator.formatRupiah(monthlyFee)}</strong>):</span>
+                  <span class="badge-status ${getBadgeCls(stWajib)}">${stWajib}</span>
+                </div>
+                <div class="warga-dual-chip">
+                  <span>Iuran Sosial (<strong>${ReportGenerator.formatRupiah(sosialFee)}</strong>):</span>
+                  <span class="badge-status ${getBadgeCls(stSosial)}">${stSosial}</span>
+                </div>
               </div>
-              <div style="font-size: 12px; color: #64748b; margin-top: 4px;">
-                Nominal: <strong>${ReportGenerator.formatRupiah(this.data.settings.iuranWajibBulanan)}</strong> / bulan • Rekening RT: <strong>${this.data.settings.nomorRekeningRT}</strong>
+              <div style="font-size: 12px; color: #64748b; margin-top: 8px;">
+                Total per bulan: <strong>${ReportGenerator.formatRupiah(monthlyFee + sosialFee)}</strong> • Rekening RT: <strong>${this.data.settings.nomorRekeningRT}</strong>
               </div>
             </div>
             <div>
-              ${duesStatus !== 'Lunas' ? `
+              ${!bothLunas ? `
                 <button class="btn-teal-pill" onclick="App.openWargaBayarModal(${curYear}, ${curMonth})">
                   💳 Konfirmasi / Bayar Iuran
                 </button>
@@ -3277,13 +3303,14 @@ const App = {
       });
     }
 
-    // 3. Filter Status Iuran (Semua / Hanya Lunas / Hanya Belum Bayar)
+    // 3. Filter Status Iuran (Semua / Lunas Lengkap B & S / Belum Lunas / Sebagian)
     const statusFilter = AppState.duesStatusFilter || 'all';
     if (statusFilter !== 'all') {
       residents = residents.filter(r => {
-        const st = this.getDuesStatus(r.id, curYear, curMonth);
-        if (statusFilter === 'lunas') return st === 'Lunas';
-        if (statusFilter === 'belum') return st !== 'Lunas';
+        const stW = this.getDuesStatus(r.id, curYear, curMonth, 'wajib');
+        const stS = this.getDuesStatus(r.id, curYear, curMonth, 'sosial');
+        if (statusFilter === 'lunas') return stW === 'Lunas' && stS === 'Lunas';
+        if (statusFilter === 'belum') return stW !== 'Lunas' || stS !== 'Lunas';
         return true;
       });
     }
@@ -3348,10 +3375,16 @@ const App = {
       }).join('');
     }
 
-    // Update Judul Halaman Matriks
+    // Update Judul & Subjudul Halaman Matriks
+    const monthlyFee = Number(this.data.settings?.iuranWajibBulanan) || 50000;
+    const sosialFee = Number(this.data.settings?.iuranSosialKematian) || 5000;
     const titleEl = document.getElementById('duesMatrixTitle');
     if (titleEl) {
       titleEl.textContent = `Matriks Iuran Bulanan ${curYear}`;
+    }
+    const subEl = document.getElementById('duesMatrixSubtitle');
+    if (subEl) {
+      subEl.textContent = `Iuran Bulanan ${Utils.formatRupiah(monthlyFee)} + Iuran Sosial ${Utils.formatRupiah(sosialFee)} / KK (Total ${Utils.formatRupiah(monthlyFee + sosialFee)} / bulan)`;
     }
 
     // Kondisi Jika Hasil Pencarian Kosong
@@ -3379,55 +3412,74 @@ const App = {
       return;
     }
 
+    const buildCheckPill = (res, mNum, jenis, st) => {
+      const isSos = jenis === 'sosial';
+      const label = isSos ? 'S' : 'B';
+      const labelFull = isSos
+        ? `Iuran Sosial (${Utils.formatRupiah(sosialFee)})`
+        : `Iuran Bulanan (${Utils.formatRupiah(monthlyFee)})`;
+      const mLabel = `${monthNames[mNum - 1]} ${curYear}`;
+
+      let stateCls = 'is-belum';
+      let iconHtml = '✗';
+      let titleText = `${labelFull} • ${res.nama} (${mLabel}): Belum Bayar. Klik untuk ceklist LUNAS.`;
+
+      if (st === 'Lunas') {
+        if (AppState.currentRole === 'petugas') {
+          stateCls = 'is-lunas is-locked';
+          iconHtml = '✓🔒';
+          titleText = `🔒 ${labelFull} (${mLabel}) sudah LUNAS & terkunci.`;
+        } else {
+          stateCls = 'is-lunas';
+          iconHtml = '✓';
+          titleText = `✓ ${labelFull} (${mLabel}) LUNAS. Klik untuk koreksi / buka kunci.`;
+        }
+      } else if (st === 'Pending') {
+        stateCls = 'is-pending';
+        iconHtml = '⏳';
+        titleText = `⏳ ${labelFull} (${mLabel}) menunggu verifikasi bukti bayar.`;
+      }
+
+      return `
+        <button type="button" class="dues-check-pill ${isSos ? 'is-sosial' : 'is-wajib'} ${stateCls}" onclick="App.toggleDuesStatus('${res.id}', ${mNum}, ${curYear}, '${jenis}')" title="${titleText}">
+          <span class="dues-pill-tag">${label}</span>
+          <span>${iconHtml}</span>
+        </button>
+      `;
+    };
+
     residents.forEach((r, idx) => {
       const tr = document.createElement('tr');
 
       let monthsHtml = '';
       for (let m = 1; m <= 12; m++) {
-        const st = this.getDuesStatus(r.id, curYear, m);
-        let cls = 'matrix-badge-belum';
-        let iconHtml = '✗';
-        let titleText = `Klik untuk ceklist LUNAS (${r.nama} - ${monthNames[m - 1]} ${curYear})`;
-
-        if (st === 'Lunas') {
-          if (AppState.currentRole === 'petugas') {
-            cls = 'matrix-badge-lunas locked';
-            iconHtml = '✓ <span style="font-size: 8.5px;">🔒</span>';
-            titleText = `🔒 Terkunci: Status iuran ${r.nama} bulan ${monthNames[m - 1]} ${curYear} sudah LUNAS. Klik jika ingin meminta koreksi ke Admin RT.`;
-          } else {
-            cls = 'matrix-badge-lunas';
-            iconHtml = '✓';
-            titleText = `✓ Lunas (${r.nama} - ${monthNames[m - 1]} ${curYear}). Mode Admin: Klik untuk membuka kunci / koreksi.`;
-          }
-        } else if (st === 'Pending') {
-          cls = 'matrix-badge-pending';
-          iconHtml = '⏳';
-          titleText = `Menunggu Verifikasi (${r.nama} - ${monthNames[m - 1]} ${curYear})`;
-        }
-
+        const stWajib = this.getDuesStatus(r.id, curYear, m, 'wajib');
+        const stSosial = this.getDuesStatus(r.id, curYear, m, 'sosial');
         const isCur = m === curMonth;
         const cellBg = isCur ? 'background: rgba(13, 148, 136, 0.05);' : '';
 
         monthsHtml += `
           <td style="text-align: center; padding: 6px 4px; ${cellBg}">
-            <span class="${cls}" onclick="App.toggleDuesStatus('${r.id}', ${m}, ${curYear})" title="${titleText}">
-              ${iconHtml}
-            </span>
+            <div class="dues-dual-cell">
+              ${buildCheckPill(r, m, 'wajib', stWajib)}
+              ${buildCheckPill(r, m, 'sosial', stSosial)}
+            </div>
           </td>
         `;
       }
 
-      // Check current month status (Bulan yang dipilih)
-      const curStatus = this.getDuesStatus(r.id, curYear, curMonth);
+      // Check current month status (Bulan yang dipilih) untuk Bulanan & Sosial
+      const curWajib = this.getDuesStatus(r.id, curYear, curMonth, 'wajib');
+      const curSosial = this.getDuesStatus(r.id, curYear, curMonth, 'sosial');
+      const bothLunas = curWajib === 'Lunas' && curSosial === 'Lunas';
       let waActionBtnHtml = '';
 
-      if (curStatus === 'Lunas') {
-        const collectorLabel = AppState.currentRole === 'petugas'
-          ? `Petugas ${AppState.currentUser.blokTugas} (${AppState.currentUser.name})`
-          : `Bendahara RT (${this.data.settings.bendahara})`;
+      const collectorLabel = AppState.currentRole === 'petugas'
+        ? `Petugas ${AppState.currentUser.blokTugas} (${AppState.currentUser.name})`
+        : `Bendahara RT (${this.data.settings.bendahara || 'Pengurus RT'})`;
 
-        // Format Kwitansi WA Resmi
-        const receiptMsg = `Terima kasih Bpk/Ibu ${r.nama} (${r.alamat}), iuran ${curMonthName} ${curYear} telah diterima oleh ${collectorLabel}. Salam hangat, Pengurus ${this.data.settings.rtName}.`;
+      if (bothLunas) {
+        const receiptMsg = `Terima kasih Bpk/Ibu ${r.nama} (${r.alamat}), Iuran Bulanan (${Utils.formatRupiah(monthlyFee)}) & Iuran Sosial (${Utils.formatRupiah(sosialFee)}) bulan ${curMonthName} ${curYear} telah diterima oleh ${collectorLabel}. Salam hangat, Pengurus ${this.data.settings.rtName}.`;
         const waReceiptLink = `https://wa.me/${r.phone}?text=${encodeURIComponent(receiptMsg)}`;
 
         if (AppState.currentRole === 'pengurus') {
@@ -3437,29 +3489,41 @@ const App = {
                 <span>💬</span>
                 <span>Kirim Bukti WA</span>
               </a>
-              <button type="button" class="btn-outline-pill" style="border-color: #ef4444; color: #dc2626; font-size: 11px; padding: 3px 8px; font-weight: 700; background: #fff5f5; cursor: pointer;" onclick="App.toggleDuesStatus('${r.id}', ${curMonth}, ${curYear})" title="Batalkan checklist / Buka Kunci status Lunas warga ini">
-                🔓 Buka Kunci (${curMonthName} ${curYear})
-              </button>
+              <div style="display: flex; gap: 4px; flex-wrap: wrap; justify-content: center;">
+                <button type="button" class="btn-outline-pill" style="border-color: #ef4444; color: #dc2626; font-size: 10.5px; padding: 2px 7px; font-weight: 700; background: #fff5f5; cursor: pointer;" onclick="App.toggleDuesStatus('${r.id}', ${curMonth}, ${curYear}, 'wajib')" title="Buka Kunci Iuran Bulanan">
+                  🔓 B
+                </button>
+                <button type="button" class="btn-outline-pill" style="border-color: #d97706; color: #b45309; font-size: 10.5px; padding: 2px 7px; font-weight: 700; background: #fffbeb; cursor: pointer;" onclick="App.toggleDuesStatus('${r.id}', ${curMonth}, ${curYear}, 'sosial')" title="Buka Kunci Iuran Sosial">
+                  🔓 S
+                </button>
+              </div>
             </div>
           `;
         } else {
           waActionBtnHtml = `
             <a href="${waReceiptLink}" target="_blank" class="btn-wa-fast" title="Kirim Kwitansi Bukti Pembayaran ke WhatsApp Warga">
               <span>💬</span>
-              <span>Kirim Bukti Pembayaran ke WA Warga</span>
+              <span>Kirim Bukti WA</span>
             </a>
           `;
         }
       } else {
-        const collectorLabel = AppState.currentRole === 'petugas'
-          ? `${AppState.currentUser.name} (${AppState.currentUser.blokTugas})`
-          : this.data.settings.bendahara;
-        const reminderMsg = `Halo Bpk/Ibu ${r.nama} (${r.alamat}), menginfokan bahwa iuran ${this.data.settings.rtName} bulan ${curMonthName} ${curYear} sebesar ${Utils.formatRupiah(this.data.settings.iuranWajibBulanan)} saat ini belum tercatat lunas. Pembayaran dapat diserahkan ke ${collectorLabel} atau ditransfer ke ${this.data.settings.nomorRekeningRT}. Terima kasih atas kerja samanya. - Pengurus RT`;
+        const unpaidItems = [];
+        let unpaidTotal = 0;
+        if (curWajib !== 'Lunas') {
+          unpaidItems.push(`Iuran Bulanan (${Utils.formatRupiah(monthlyFee)})`);
+          unpaidTotal += monthlyFee;
+        }
+        if (curSosial !== 'Lunas') {
+          unpaidItems.push(`Iuran Sosial (${Utils.formatRupiah(sosialFee)})`);
+          unpaidTotal += sosialFee;
+        }
+        const reminderMsg = `Halo Bpk/Ibu ${r.nama} (${r.alamat}), menginfokan tagihan ${this.data.settings.rtName} bulan ${curMonthName} ${curYear}: ${unpaidItems.join(' + ')} total ${Utils.formatRupiah(unpaidTotal)} belum tercatat lunas. Pembayaran dapat diserahkan ke ${collectorLabel} atau ditransfer ke ${this.data.settings.nomorRekeningRT}. Terima kasih. - Pengurus RT`;
         const waReminderLink = `https://wa.me/${r.phone}?text=${encodeURIComponent(reminderMsg)}`;
 
         waActionBtnHtml = `
-          <a href="${waReminderLink}" target="_blank" class="btn-wa-reminder" title="Kirim Tagihan via WhatsApp">
-            <span>📲 Tagih WA</span>
+          <a href="${waReminderLink}" target="_blank" class="btn-wa-reminder" title="Kirim Tagihan ${unpaidItems.join(' & ')} via WhatsApp">
+            <span>📲 Tagih (${Utils.formatRupiah(unpaidTotal)})</span>
           </a>
         `;
       }
@@ -3482,7 +3546,7 @@ const App = {
     this.renderRoleUI();
   },
 
-  toggleDuesStatus(resId, month, year) {
+  toggleDuesStatus(resId, month, year, jenis = 'wajib') {
     if (AppState.currentRole !== 'pengurus' && AppState.currentRole !== 'petugas') {
       alert("Hanya pengurus atau petugas penagih blok yang dapat mengubah status iuran langsung.");
       return;
@@ -3496,22 +3560,27 @@ const App = {
       return;
     }
 
+    const isSosial = jenis === 'sosial';
+    const jenisLabel = isSosial ? 'Iuran Sosial' : 'Iuran Bulanan';
     const curYear = Number(year || AppState.selectedYear || new Date().getFullYear());
     const monthNum = Number(month);
-    const current = this.getDuesStatus(resId, curYear, monthNum);
+    const current = this.getDuesStatus(resId, curYear, monthNum, jenis);
     const monthNames = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
     const monthName = monthNames[monthNum - 1] || 'Bulan';
-    const monthlyFee = Number(this.data.settings?.iuranWajibBulanan) || 150000;
+    const feeNominal = isSosial
+      ? (Number(this.data.settings?.iuranSosialKematian) || 5000)
+      : (Number(this.data.settings?.iuranWajibBulanan) || 50000);
 
     // =========================================================================
     // KONDISI 0: STATUS SAAT INI ADALAH PENDING (WARGA SUDAH UPLOAD BUKTI TRANSFER/QRIS)
     // =========================================================================
     if (current === 'Pending') {
-      const pendingTx = (this.data.transactions || []).find(t => 
-        t.residentId === resId && 
-        Number(t.periodeBulan) === monthNum && 
-        Number(t.periodeTahun || 2026) === curYear && 
-        t.status === 'Pending'
+      const pendingTx = (this.data.transactions || []).find(t =>
+        t.residentId === resId &&
+        Number(t.periodeBulan) === monthNum &&
+        Number(t.periodeTahun || 2026) === curYear &&
+        t.status === 'Pending' &&
+        (isSosial ? this.isSosialTransaction(t) : !this.isSosialTransaction(t))
       );
       if (pendingTx) {
         this.previewBuktiTransfer(pendingTx.id);
@@ -3530,13 +3599,12 @@ const App = {
         const collectorName = (AppState.currentUser && AppState.currentUser.name) || 'Petugas';
         const collectorBlock = (AppState.currentUser && AppState.currentUser.blokTugas) || 'Blok';
 
-        const waMsg = `Halo Admin / Bendahara RT (${adminName}),\nSaya Petugas ${collectorBlock} (${collectorName}), ingin mengajukan *KOREKSI / BUKA KUNCI* status pembayaran iuran warga:\n\n• Nama Warga: ${res.nama}\n• Alamat / Blok: ${res.alamat}\n• Periode Iuran: Bulan ${monthName} ${curYear}\n• Status Saat Ini: Lunas (Terkunci)\n• Kendala: Keliru ceklist nama warga saat penagihan lapangan.\n\nMohon bantuannya untuk membukakan kunci status pembayaran warga tersebut di sistem RukunKu. Terima kasih.`;
+        const waMsg = `Halo Admin / Bendahara RT (${adminName}),\nSaya Petugas ${collectorBlock} (${collectorName}), ingin mengajukan *KOREKSI / BUKA KUNCI* status ${jenisLabel} warga:\n\n• Nama Warga: ${res.nama}\n• Alamat / Blok: ${res.alamat}\n• Jenis Iuran: ${jenisLabel} (${Utils.formatRupiah(feeNominal)})\n• Periode Iuran: Bulan ${monthName} ${curYear}\n• Status Saat Ini: Lunas (Terkunci)\n\nMohon bantuannya untuk membukakan kunci status pembayaran warga tersebut di sistem RukunKu. Terima kasih.`;
 
         const confirmContact = confirm(
-          `🔒 STATUS PEMBAYARAN IURAN TERKUNCI!\n\n` +
-          `Status iuran Bpk/Ibu ${res.nama} (${res.alamat}) bulan ${monthName} ${curYear} sudah LUNAS dan telah dikunci otomatis oleh sistem demi keamanan dan ketertiban kas RT.\n\n` +
-          `Petugas Penagih tidak memiliki hak akses untuk membatalkan atau mengubah status Lunas secara mandiri.\n\n` +
-          `Apakah Anda keliru ceklist dan ingin menghubungi Admin / Bendahara RT via WhatsApp untuk meminta pembukaan kunci koreksi?`
+          `🔒 STATUS ${jenisLabel.toUpperCase()} TERKUNCI!\n\n` +
+          `Status ${jenisLabel} Bpk/Ibu ${res.nama} (${res.alamat}) bulan ${monthName} ${curYear} sudah LUNAS dan dikunci otomatis demi keamanan kas RT.\n\n` +
+          `Apakah Anda keliru ceklist dan ingin menghubungi Admin / Bendahara RT via WhatsApp untuk pembukaan kunci?`
         );
 
         if (confirmContact) {
@@ -3548,30 +3616,28 @@ const App = {
       if (AppState.currentRole === 'pengurus') {
         const confirmUnlock = confirm(
           `⚠️ KONFIRMASI BUKA KUNCI (ADMIN RT)\n\n` +
-          `Anda login sebagai Admin / Bendahara RT.\n\n` +
-          `Apakah Anda yakin ingin MEMBATALKAN status LUNAS untuk:\n` +
+          `Batalkan status LUNAS ${jenisLabel} (${Utils.formatRupiah(feeNominal)}) untuk:\n` +
           `• Warga: ${res.nama} (${res.alamat})\n` +
           `• Periode: Bulan ${monthName} ${curYear}\n\n` +
-          `Hasil tindakan buka kunci ini:\n` +
-          `1. Status warga akan berubah kembali menjadi "Belum Bayar" (✗) untuk akun Pengurus dan Petugas.\n` +
-          `2. Nominal kas iuran (${Utils.formatRupiah(monthlyFee)}) akan dikurangi dari Kas RT dan kas petugas terkait secara otomatis.\n` +
-          `3. Petugas dapat langsung mencentang warga yang benar.`
+          `Status akan kembali menjadi "Belum Bayar" (✗) dan kas berkurang ${Utils.formatRupiah(feeNominal)}.`
         );
 
         if (!confirmUnlock) return;
 
-        // 1. Ubah status di duesMatrix menjadi Belum melalui helper multi-tahun
-        this.setDuesStatus(resId, curYear, monthNum, 'Belum');
+        // 1. Ubah status menjadi Belum
+        this.setDuesStatus(resId, curYear, monthNum, 'Belum', jenis);
 
-        // 2. Hapus catatan transaksi kas masuk yang sesuai
+        // 2. Hapus catatan transaksi kas masuk yang sesuai (bedakan Bulanan vs Sosial)
         const mLower = monthName.toLowerCase();
-        let txIdx = (this.data.transactions || []).findIndex(tx => {
-          return tx.residentId === resId && Number(tx.periodeBulan) === monthNum && Number(tx.periodeTahun || 2026) === curYear;
-        });
+        const matchJenis = (tx) => isSosial ? this.isSosialTransaction(tx) : !this.isSosialTransaction(tx);
+
+        let txIdx = (this.data.transactions || []).findIndex(tx =>
+          tx.residentId === resId && Number(tx.periodeBulan) === monthNum && Number(tx.periodeTahun || 2026) === curYear && matchJenis(tx)
+        );
 
         if (txIdx === -1) {
           txIdx = (this.data.transactions || []).findIndex(tx => {
-            if (tx.residentId !== resId) return false;
+            if (tx.residentId !== resId || !matchJenis(tx)) return false;
             const ket = (tx.keterangan || '').toLowerCase();
             const jud = (tx.judul || '').toLowerCase();
             return (ket.includes(mLower) || jud.includes(mLower)) && (ket.includes(String(curYear)) || jud.includes(String(curYear)));
@@ -3580,16 +3646,8 @@ const App = {
 
         if (txIdx === -1) {
           txIdx = (this.data.transactions || []).findIndex(tx => {
-            if (tx.residentId !== resId) return false;
-            const ket = (tx.keterangan || '').toLowerCase();
-            const jud = (tx.judul || '').toLowerCase();
-            return ket.includes(mLower) || jud.includes(mLower);
-          });
-        }
-
-        if (txIdx === -1) {
-          txIdx = (this.data.transactions || []).findIndex(tx => {
-            return tx.residentId === resId && (tx.kategori === 'Iuran Bulanan' || tx.kategori === 'Iuran Wajib');
+            if (tx.residentId !== resId || !matchJenis(tx)) return false;
+            return isSosial ? true : (tx.kategori === 'Iuran Bulanan' || tx.kategori === 'Iuran Wajib');
           });
         }
 
@@ -3600,30 +3658,28 @@ const App = {
           }
         }
 
-        // 3. Sesuaikan setoran pending jika petugas terkait sudah sempat mengajukan setoran yang menyertakan KK ini
-        if (Array.isArray(this.data.setoranBlok)) {
+        // 3. Sesuaikan setoran pending jika terkait Bulanan
+        if (!isSosial && Array.isArray(this.data.setoranBlok)) {
           this.data.setoranBlok.forEach(setor => {
             if (Number(setor.periodeBulan) === monthNum && Number(setor.periodeTahun || 2026) === curYear && setor.status === 'Menunggu Konfirmasi') {
               const currentKk = Number(setor.jumlahKkTerbayar) || 0;
               if (currentKk > 0) {
                 setor.jumlahKkTerbayar = Math.max(0, currentKk - 1);
-                setor.nominalTotal = setor.jumlahKkTerbayar * monthlyFee;
+                setor.nominalTotal = Math.max(0, Number(setor.nominalTotal || 0) - feeNominal);
               }
             }
           });
           this.data.setoranBlok = this.data.setoranBlok.filter(s => !(s.status === 'Menunggu Konfirmasi' && (Number(s.nominalTotal) || 0) <= 0));
         }
 
-        // 4. Simpan ke LocalStorage dan Sync Langsung ke Cloud
         DB.save(this.data);
-        if (window.SupabaseSync && typeof window.SupabaseSync.updateDuesDirect === 'function') {
+        if (!isSosial && window.SupabaseSync && typeof window.SupabaseSync.updateDuesDirect === 'function') {
           window.SupabaseSync.updateDuesDirect(resId, curYear, monthNum, 'Belum');
         }
         if (window.CloudSync && typeof window.CloudSync.syncNow === 'function') {
           window.CloudSync.syncNow();
         }
 
-        // 5. Render ulang seluruh komponen UI
         this.renderDuesMatrix();
         this.renderDashboard();
         this.renderTransactions();
@@ -3631,7 +3687,7 @@ const App = {
         this.renderFinancialReport();
         this.updateNotificationBadge();
 
-        alert(`✓ SUKSES BUKA KUNCI!\n\nStatus iuran Bpk/Ibu ${res.nama} (${res.alamat}) bulan ${monthName} ${curYear} telah dibuka kembali menjadi "Belum Bayar" (✗).\nNominal kas telah berkurang ${Utils.formatRupiah(monthlyFee)} secara otomatis.`);
+        alert(`✓ Status ${jenisLabel} Bpk/Ibu ${res.nama} (${monthName} ${curYear}) dibuka kembali menjadi "Belum Bayar" (✗).`);
         return;
       }
     }
@@ -3639,22 +3695,23 @@ const App = {
     // =========================================================================
     // KONDISI 2: STATUS SAAT INI BELUM BAYAR / PENDING -> UBAH JADI LUNAS
     // =========================================================================
-    this.setDuesStatus(resId, curYear, monthNum, 'Lunas');
+    this.setDuesStatus(resId, curYear, monthNum, 'Lunas', jenis);
 
     const collectorLabel = AppState.currentRole === 'petugas'
       ? `Petugas ${AppState.currentUser.blokTugas} (${AppState.currentUser.name})`
       : `Bendahara RT (${this.data.settings.bendahara || 'Pengurus'})`;
 
-    // Cek apakah ada transaksi pending sebelumnya untuk warga dan periode ini
-    const existingPending = (this.data.transactions || []).find(t => 
+    const existingPending = (this.data.transactions || []).find(t =>
       t.residentId === resId &&
       Number(t.periodeBulan) === monthNum &&
       Number(t.periodeTahun || 2026) === curYear &&
-      t.status === 'Pending'
+      t.status === 'Pending' &&
+      (isSosial ? this.isSosialTransaction(t) : !this.isSosialTransaction(t))
     );
 
     let savedTx = null;
-    let kwitansiNo = `KW-IURAN-${res.id}-${curYear}-${monthNum}-${Date.now().toString().slice(-4)}`;
+    const prefixCode = isSosial ? 'KW-SOSIAL' : 'KW-IURAN';
+    let kwitansiNo = `${prefixCode}-${res.id}-${curYear}-${monthNum}-${Date.now().toString().slice(-4)}`;
 
     if (existingPending) {
       existingPending.status = 'Approved';
@@ -3662,19 +3719,21 @@ const App = {
       savedTx = existingPending;
       kwitansiNo = existingPending.kwitansi || kwitansiNo;
     } else {
+      const txPrefix = isSosial ? 'TX-SOSIAL' : 'TX-IURAN';
       const newTx = {
-        id: `TX-IURAN-${curYear}-${String(monthNum).padStart(2, '0')}-${Date.now().toString().slice(-4)}`,
+        id: `${txPrefix}-${curYear}-${String(monthNum).padStart(2, '0')}-${Date.now().toString().slice(-4)}`,
         tanggal: new Date().toISOString().slice(0, 10),
         waktu: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
         tipe: 'masuk',
-        kategori: 'Iuran Bulanan',
-        judul: `Iuran Bulanan - Bpk. ${res.nama}`,
-        keterangan: `Iuran ${monthName} ${curYear} (${res.alamat})`,
+        jenisIuran: jenis,
+        kategori: isSosial ? 'Iuran Sosial' : 'Iuran Bulanan',
+        judul: `${jenisLabel} - Bpk. ${res.nama}`,
+        keterangan: `${jenisLabel} ${monthName} ${curYear} (${res.alamat})`,
         residentId: resId,
         periodeBulan: monthNum,
         periodeTahun: curYear,
         blok: res.alamat,
-        nominal: monthlyFee,
+        nominal: feeNominal,
         metode: AppState.currentRole === 'petugas' ? 'Kas Tunai (Petugas Blok)' : 'Kas Tunai (Bendahara RT)',
         status: 'Approved',
         kwitansi: kwitansiNo,
@@ -3689,11 +3748,10 @@ const App = {
 
     DB.save(this.data);
 
-    // Sinkronisasi Langsung ke Supabase PostgreSQL
     if (window.SupabaseSync && typeof window.SupabaseSync.saveTransactionDirect === 'function' && savedTx) {
       window.SupabaseSync.saveTransactionDirect(savedTx);
     }
-    if (window.SupabaseSync && typeof window.SupabaseSync.updateDuesDirect === 'function') {
+    if (!isSosial && window.SupabaseSync && typeof window.SupabaseSync.updateDuesDirect === 'function') {
       window.SupabaseSync.updateDuesDirect(resId, curYear, monthNum, 'Lunas');
     }
     if (window.CloudSync && typeof window.CloudSync.syncNow === 'function') {
@@ -3707,11 +3765,10 @@ const App = {
     this.renderFinancialReport();
     this.updateNotificationBadge();
 
-    // WhatsApp text matching prompt format
-    const waText = `Terima kasih Bpk/Ibu ${res.nama} (${res.alamat}), iuran ${monthName} ${curYear} telah diterima oleh ${collectorLabel}. No. Kwitansi: ${kwitansiNo}. Salam hangat, Pengurus ${this.data.settings.rtName}.`;
+    const waText = `Terima kasih Bpk/Ibu ${res.nama} (${res.alamat}), ${jenisLabel} (${Utils.formatRupiah(feeNominal)}) bulan ${monthName} ${curYear} telah diterima oleh ${collectorLabel}. No. Kwitansi: ${kwitansiNo}. Salam hangat, Pengurus ${this.data.settings.rtName}.`;
     const waLink = `https://wa.me/${res.phone}?text=${encodeURIComponent(waText)}`;
 
-    if (confirm(`✅ Iuran Bpk/Ibu ${res.nama} (${res.alamat}) bulan ${monthName} ${curYear} berhasil dicatat LUNAS!\n\n🔒 Status sekarang telah dikunci secara otomatis demi keamanan kas.\n\nKirim bukti pembayaran ke WhatsApp warga sekarang?`)) {
+    if (confirm(`✅ ${jenisLabel} (${Utils.formatRupiah(feeNominal)}) Bpk/Ibu ${res.nama} bulan ${monthName} ${curYear} berhasil dicatat LUNAS!\n\nKirim bukti pembayaran ke WhatsApp warga sekarang?`)) {
       window.open(waLink, '_blank');
     }
     return;
@@ -3727,27 +3784,38 @@ const App = {
     const monthNames = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
     const curMonthName = monthNames[curMonth - 1] || 'Bulan';
 
+    const monthlyFee = Number(this.data.settings?.iuranWajibBulanan) || 50000;
+    const sosialFee = Number(this.data.settings?.iuranSosialKematian) || 5000;
+
     const unpaid = (this.data.residents || []).filter(r => {
-      const st = this.getDuesStatus(r.id, curYear, curMonth);
-      return st !== 'Lunas';
+      const stW = this.getDuesStatus(r.id, curYear, curMonth, 'wajib');
+      const stS = this.getDuesStatus(r.id, curYear, curMonth, 'sosial');
+      return stW !== 'Lunas' || stS !== 'Lunas';
     });
 
     if (unpaid.length === 0) {
-      listContainer.innerHTML = `<div style="text-align: center; padding: 20px; color: #059669; font-weight: bold;">🎉 Luar biasa! Seluruh warga sudah melunasi iuran ${curMonthName} ${curYear}.</div>`;
+      listContainer.innerHTML = `<div style="text-align: center; padding: 20px; color: #059669; font-weight: bold;">🎉 Luar biasa! Seluruh warga sudah melunasi Iuran Bulanan & Iuran Sosial ${curMonthName} ${curYear}.</div>`;
     } else {
       unpaid.forEach(r => {
+        const stW = this.getDuesStatus(r.id, curYear, curMonth, 'wajib');
+        const stS = this.getDuesStatus(r.id, curYear, curMonth, 'sosial');
+        const parts = [];
+        let totalUnpaid = 0;
+        if (stW !== 'Lunas') { parts.push(`Bulanan (${Utils.formatRupiah(monthlyFee)})`); totalUnpaid += monthlyFee; }
+        if (stS !== 'Lunas') { parts.push(`Sosial (${Utils.formatRupiah(sosialFee)})`); totalUnpaid += sosialFee; }
+
         const item = document.createElement('div');
-        item.style.cssText = "display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; margin-bottom: 8px;";
+        item.style.cssText = "display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; margin-bottom: 8px; gap: 10px;";
         
-        const msg = `Yth. Bpk/Ibu ${r.nama} (${r.alamat}), pengingat ramah iuran kebersihan & keamanan ${this.data.settings.rtName} bulan ${curMonthName} ${curYear} sebesar ${Utils.formatRupiah(this.data.settings.iuranWajibBulanan)}. Rekening Kas RT: ${this.data.settings.nomorRekeningRT}. Konfirmasi pembayaran dapat dikirimkan ke chat ini. Terima kasih! - Pengurus RT`;
+        const msg = `Yth. Bpk/Ibu ${r.nama} (${r.alamat}), pengingat ramah iuran ${this.data.settings.rtName} bulan ${curMonthName} ${curYear}: ${parts.join(' + ')} total ${Utils.formatRupiah(totalUnpaid)}. Rekening Kas RT: ${this.data.settings.nomorRekeningRT}. Terima kasih! - Pengurus RT`;
         const link = `https://wa.me/${r.phone}?text=${encodeURIComponent(msg)}`;
 
         item.innerHTML = `
           <div>
             <strong>${r.nama}</strong> <span class="badge-block">${r.blok}/${r.noRumah}</span><br>
-            <span style="font-size: 11px; color: #64748b;">${r.phone}</span>
+            <span style="font-size: 11px; color: #64748b;">Belum: ${parts.join(' & ')} (${Utils.formatRupiah(totalUnpaid)})</span>
           </div>
-          <a href="${link}" target="_blank" class="btn-teal-pill" style="padding: 6px 14px; font-size: 11.5px; background: #22c55e;">
+          <a href="${link}" target="_blank" class="btn-teal-pill" style="padding: 6px 14px; font-size: 11.5px; background: #22c55e; white-space: nowrap;">
             💬 Kirim WA
           </a>
         `;
@@ -3926,7 +3994,8 @@ const App = {
     const isPetugas = AppState.currentRole === 'petugas';
     const collectors = this.data.collectors || [];
     const setoranList = this.data.setoranBlok || [];
-    const monthlyFee = this.data.settings.iuranWajibBulanan || 150000;
+    const monthlyFee = Number(this.data.settings.iuranWajibBulanan) || 50000;
+    const sosialFee = Number(this.data.settings.iuranSosialKematian) || 5000;
     const curMonth = AppState.selectedMonth; // 1..12
     const curYear = AppState.selectedYear || new Date().getFullYear();
     const monthNames = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
@@ -3944,13 +4013,17 @@ const App = {
         let belumKk = 0;
 
         resInBlok.forEach(r => {
-          const st = this.getDuesStatus(r.id, curYear, curMonth);
+          const st = this.getDuesStatus(r.id, curYear, curMonth, 'wajib');
           if (st === 'Lunas') lunasKk++;
           else if (st === 'Pending') pendingKk++;
           else belumKk++;
         });
+        let lunasSosialKk = 0;
+        resInBlok.forEach(r => {
+          if (this.getDuesStatus(r.id, curYear, curMonth, 'sosial') === 'Lunas') lunasSosialKk++;
+        });
 
-        const totalUangTerkumpul = lunasKk * monthlyFee;
+        const totalUangTerkumpul = (lunasKk * monthlyFee) + (lunasSosialKk * sosialFee);
 
         // Check remittances by this collector for current month & year
         const mySetoran = setoranList.filter(s => (s.collectorId === col.id || s.blokTugas === col.blokTugas) && Number(s.periodeBulan) === Number(curMonth) && Number(s.periodeTahun || 2026) === Number(curYear));
@@ -4112,13 +4185,17 @@ const App = {
       let belumKk = 0;
 
       resInBlok.forEach(r => {
-        const st = this.getDuesStatus(r.id, curYear, curMonth);
+        const st = this.getDuesStatus(r.id, curYear, curMonth, 'wajib');
         if (st === 'Lunas') lunasKk++;
         else if (st === 'Pending') pendingKk++;
         else belumKk++;
       });
+      let lunasSosialKk = 0;
+      resInBlok.forEach(r => {
+        if (this.getDuesStatus(r.id, curYear, curMonth, 'sosial') === 'Lunas') lunasSosialKk++;
+      });
 
-      const totalUangTerkumpul = lunasKk * monthlyFee;
+      const totalUangTerkumpul = (lunasKk * monthlyFee) + (lunasSosialKk * sosialFee);
 
       const mySetoran = setoranList.filter(s => (
         (s.collectorId && user.collectorId && s.collectorId === user.collectorId) ||
@@ -4275,27 +4352,32 @@ const App = {
     const user = AppState.currentUser;
     const selectedTahun = parseInt(document.getElementById('setorTahun')?.value) || AppState.selectedYear || new Date().getFullYear();
     const selectedBulan = parseInt(document.getElementById('setorBulan')?.value) || AppState.selectedMonth;
-    const monthlyFee = this.data.settings.iuranWajibBulanan || 150000;
+    const monthlyFee = Number(this.data.settings.iuranWajibBulanan) || 50000;
+    const sosialFee = Number(this.data.settings.iuranSosialKematian) || 5000;
 
     const resInBlok = (this.data.residents || []).filter(r => this.isResidentInCollectorScope(r));
 
     let lunasKk = 0;
+    let lunasSosialKk = 0;
     resInBlok.forEach(r => {
-      const st = this.getDuesStatus(r.id, selectedTahun, selectedBulan);
-      if (st === 'Lunas') lunasKk++;
+      if (this.getDuesStatus(r.id, selectedTahun, selectedBulan, 'wajib') === 'Lunas') lunasKk++;
+      if (this.getDuesStatus(r.id, selectedTahun, selectedBulan, 'sosial') === 'Lunas') lunasSosialKk++;
     });
 
     // Submissions already made for this month & year
     const setoranList = this.data.setoranBlok || [];
-    const alreadyRemittedKk = setoranList
+    const mySetorMonth = setoranList
       .filter(s => (
         (s.collectorId && user.collectorId && s.collectorId === user.collectorId) ||
         (s.blokTugas && user.blokTugas && s.blokTugas.toLowerCase().trim() === user.blokTugas.toLowerCase().trim())
-      ) && Number(s.periodeBulan) === Number(selectedBulan) && Number(s.periodeTahun || 2026) === Number(selectedTahun))
-      .reduce((sum, s) => sum + (Number(s.jumlahKkTerbayar) || 0), 0);
+      ) && Number(s.periodeBulan) === Number(selectedBulan) && Number(s.periodeTahun || 2026) === Number(selectedTahun));
+
+    const alreadyRemittedKk = mySetorMonth.reduce((sum, s) => sum + (Number(s.jumlahKkTerbayar) || 0), 0);
+    const alreadyRemittedAmount = mySetorMonth.reduce((sum, s) => sum + (Number(s.nominalTotal) || 0), 0);
 
     const pendingKk = Math.max(0, lunasKk - alreadyRemittedKk);
-    const pendingAmount = pendingKk * monthlyFee;
+    const collectedAmount = (lunasKk * monthlyFee) + (lunasSosialKk * sosialFee);
+    const pendingAmount = Math.max(0, collectedAmount - alreadyRemittedAmount);
 
     const jumlahKkInput = document.getElementById('setorJumlahKk');
     const nominalInput = document.getElementById('setorNominal');
@@ -5743,35 +5825,48 @@ const App = {
     if (matrixContainer) {
       matrixContainer.innerHTML = '';
       const monthNames = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
-      
+      const monthlyFee = Number(this.data.settings?.iuranWajibBulanan) || 50000;
+      const sosialFee = Number(this.data.settings?.iuranSosialKematian) || 5000;
+      const getBadgeCls = (st) => st === 'Lunas' ? 'badge-approved' : (st === 'Pending' ? 'badge-pending' : 'badge-keluar');
+
       for (let m = 1; m <= 12; m++) {
-        const st = this.getDuesStatus(resident.id, curWargaYear, m);
-        let badgeCls = 'badge-keluar';
-        if (st === 'Lunas') badgeCls = 'badge-approved';
-        else if (st === 'Pending') badgeCls = 'badge-pending';
+        const stW = this.getDuesStatus(resident.id, curWargaYear, m, 'wajib');
+        const stS = this.getDuesStatus(resident.id, curWargaYear, m, 'sosial');
+        const bothLunas = stW === 'Lunas' && stS === 'Lunas';
+        const hasPending = stW === 'Pending' || stS === 'Pending';
+        const anyLunas = stW === 'Lunas' || stS === 'Lunas';
 
         const tr = document.createElement('tr');
         tr.innerHTML = `
           <td><strong>${monthNames[m - 1]} ${curWargaYear}</strong></td>
-          <td>${ReportGenerator.formatRupiah(this.data.settings.iuranWajibBulanan)}</td>
-          <td><span class="badge-status ${badgeCls}">${st}</span></td>
+          <td>
+            <div style="font-size: 12px; font-weight: 700; color: #1e293b;">Bulanan: ${ReportGenerator.formatRupiah(monthlyFee)}</div>
+            <div style="font-size: 11.5px; font-weight: 700; color: #b45309; margin-top: 2px;">Sosial: ${ReportGenerator.formatRupiah(sosialFee)}</div>
+          </td>
+          <td>
+            <div style="display: flex; flex-direction: column; gap: 4px; align-items: flex-start;">
+              <span class="badge-status ${getBadgeCls(stW)}" style="font-size: 10.5px;">Bulanan: ${stW}</span>
+              <span class="badge-status ${getBadgeCls(stS)}" style="font-size: 10.5px;">Sosial: ${stS}</span>
+            </div>
+          </td>
           <td style="text-align: right;">
-            ${st === 'Lunas' ? `
-              <button class="btn-outline-pill" style="padding: 4px 10px; font-size: 11px;" onclick="App.printDuesReceipt('${resident.id}', ${curWargaYear}, ${m})">
-                📄 Cetak Kwitansi
-              </button>
-            ` : (st === 'Pending' ? `
-              <div style="display: flex; gap: 6px; align-items: center; justify-content: flex-end;">
-                <span style="font-size: 11px; color: #b45309; font-weight: 600;">⏳ Menunggu Verifikasi</span>
+            <div style="display: flex; flex-direction: column; gap: 5px; align-items: flex-end;">
+              ${!bothLunas ? `
+                <button class="btn-teal-pill" style="padding: 4px 10px; font-size: 11px;" onclick="App.openWargaBayarModal(${curWargaYear}, ${m})">
+                  💳 Bayar
+                </button>
+              ` : ''}
+              ${anyLunas ? `
+                <button class="btn-outline-pill" style="padding: 4px 10px; font-size: 11px;" onclick="App.printDuesReceipt('${resident.id}', ${curWargaYear}, ${m})">
+                  📄 Kwitansi
+                </button>
+              ` : ''}
+              ${hasPending ? `
                 <button type="button" class="btn-outline-pill" style="padding: 2px 7px; font-size: 10.5px; color: #0f766e; border-color: #99f6e4; background: #f0fdfa;" onclick="App.previewWargaPendingBukti(${curWargaYear}, ${m})">
                   📷 Bukti
                 </button>
-              </div>
-            ` : `
-              <button class="btn-teal-pill" style="padding: 4px 10px; font-size: 11px;" onclick="App.openWargaBayarModal(${curWargaYear}, ${m})">
-                💳 Bayar Sekarang
-              </button>
-            `)}
+              ` : ''}
+            </div>
           </td>
         `;
         matrixContainer.appendChild(tr);
@@ -5932,6 +6027,18 @@ const App = {
     if (previewBox) previewBox.style.display = 'none';
   },
 
+  updateWargaBayarTotal() {
+    const monthlyFee = Number(this.data.settings?.iuranWajibBulanan) || 50000;
+    const sosialFee = Number(this.data.settings?.iuranSosialKematian) || 5000;
+    const chkW = document.getElementById('chkBayarWajib');
+    const chkS = document.getElementById('chkBayarSosial');
+    let total = 0;
+    if (chkW && !chkW.disabled && chkW.checked) total += monthlyFee;
+    if (chkS && !chkS.disabled && chkS.checked) total += sosialFee;
+    const totalEl = document.getElementById('wargaKonfirmasiTotalDisplay');
+    if (totalEl) totalEl.textContent = ReportGenerator.formatRupiah(total);
+  },
+
   openWargaBayarModal(year, month) {
     const curYear = year || AppState.wargaSelectedYear || AppState.selectedYear || new Date().getFullYear();
     const curMonth = month || AppState.selectedMonth || (new Date().getMonth() + 1);
@@ -5946,6 +6053,40 @@ const App = {
     const inputMonth = document.getElementById('wargaKonfirmasiBulan');
     if (inputYear) inputYear.value = curYear;
     if (inputMonth) inputMonth.value = curMonth;
+
+    const monthlyFee = Number(this.data.settings?.iuranWajibBulanan) || 50000;
+    const sosialFee = Number(this.data.settings?.iuranSosialKematian) || 5000;
+    const lblW = document.getElementById('nominalBayarWajibLabel');
+    const lblS = document.getElementById('nominalBayarSosialLabel');
+    if (lblW) lblW.textContent = ReportGenerator.formatRupiah(monthlyFee);
+    if (lblS) lblS.textContent = ReportGenerator.formatRupiah(sosialFee);
+
+    const resident = this.getCurrentResident();
+    const stW = resident ? this.getDuesStatus(resident.id, curYear, curMonth, 'wajib') : 'Belum';
+    const stS = resident ? this.getDuesStatus(resident.id, curYear, curMonth, 'sosial') : 'Belum';
+
+    const chkW = document.getElementById('chkBayarWajib');
+    const chkS = document.getElementById('chkBayarSosial');
+    const noteW = document.getElementById('statusBayarWajibNote');
+    const noteS = document.getElementById('statusBayarSosialNote');
+
+    if (chkW) {
+      const doneW = stW === 'Lunas' || stW === 'Pending';
+      chkW.disabled = doneW;
+      chkW.checked = !doneW;
+      chkW.closest('.warga-bayar-item')?.classList.toggle('is-disabled', doneW);
+      if (noteW) noteW.textContent = stW === 'Lunas' ? '✓ Sudah Lunas bulan ini' : (stW === 'Pending' ? '⏳ Menunggu Verifikasi Bendahara' : 'Wajib bulanan per KK/rumah');
+    }
+
+    if (chkS) {
+      const doneS = stS === 'Lunas' || stS === 'Pending';
+      chkS.disabled = doneS;
+      chkS.checked = !doneS;
+      chkS.closest('.warga-bayar-item')?.classList.toggle('is-disabled', doneS);
+      if (noteS) noteS.textContent = stS === 'Lunas' ? '✓ Sudah Lunas bulan ini' : (stS === 'Pending' ? '⏳ Menunggu Verifikasi Bendahara' : 'Dana sosial / duka warga');
+    }
+
+    this.updateWargaBayarTotal();
 
     const noteInput = document.getElementById('wargaKonfirmasiNote');
     if (noteInput) noteInput.value = '';
@@ -5967,12 +6108,23 @@ const App = {
       return;
     }
 
+    const chkW = document.getElementById('chkBayarWajib');
+    const chkS = document.getElementById('chkBayarSosial');
+    const payWajib = Boolean(chkW && !chkW.disabled && chkW.checked);
+    const paySosial = Boolean(chkS && !chkS.disabled && chkS.checked);
+
+    if (!payWajib && !paySosial) {
+      alert("Pilih minimal 1 jenis iuran yang akan dikonfirmasi pembayarannya (Iuran Bulanan atau Iuran Sosial).");
+      return;
+    }
+
     const curYear = parseInt(document.getElementById('wargaKonfirmasiTahun')?.value, 10) || AppState.wargaSelectedYear || new Date().getFullYear();
     const curMonth = parseInt(document.getElementById('wargaKonfirmasiBulan')?.value, 10) || (new Date().getMonth() + 1);
     const metode = document.getElementById('wargaKonfirmasiMetode')?.value || 'Transfer Bank BCA';
     const note = (document.getElementById('wargaKonfirmasiNote')?.value || '').trim();
     const buktiBase64 = (document.getElementById('wargaKonfirmasiBuktiBase64')?.value || '').trim();
-    const monthlyFee = (this.data.settings && this.data.settings.iuranWajibBulanan) || 50000;
+    const monthlyFee = Number(this.data.settings?.iuranWajibBulanan) || 50000;
+    const sosialFee = Number(this.data.settings?.iuranSosialKematian) || 5000;
     const monthNames = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
     const mName = monthNames[curMonth - 1] || 'Bulan';
 
@@ -5994,37 +6146,7 @@ const App = {
       btnSubmit.innerHTML = '⏳ Menyimpan & Mengunggah...';
     }
 
-    // 1. Ubah status iuran warga menjadi Pending
-    this.setDuesStatus(resident.id, curYear, curMonth, 'Pending');
-
-    // 2. Buat transaksi kas berstatus Pending dengan bukti transfer
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const nowTimeStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
-    const kwitansiNo = `KW-IURAN-${resident.id}-${curYear}-${curMonth}-${Date.now().toString().slice(-4)}`;
-
-    const newTx = {
-      id: `TX-IURAN-${curYear}-${String(curMonth).padStart(2, '0')}-${Date.now().toString().slice(-4)}`,
-      tanggal: todayStr,
-      waktu: nowTimeStr,
-      tipe: 'masuk',
-      kategori: 'Iuran Bulanan',
-      judul: `Iuran Bulanan - Bpk. ${resident.nama}`,
-      keterangan: `Iuran ${mName} ${curYear} (${resident.alamat})${note ? ` • ${note}` : ''}`,
-      residentId: resident.id,
-      periodeBulan: curMonth,
-      periodeTahun: curYear,
-      blok: resident.alamat,
-      nominal: monthlyFee,
-      metode: metode,
-      status: 'Pending',
-      kwitansi: kwitansiNo,
-      pencatat: `Warga Mandiri (${resident.nama})`,
-      collectorId: 'mandiri',
-      statusSetoran: 'disetor_ke_bendahara',
-      buktiTransfer: buktiBase64
-    };
-
-    // 3. Upload langsung ke Google Drive jika cloud sync terhubung
+    let finalBuktiUrl = buktiBase64;
     let driveUploadedUrl = null;
     if (buktiBase64 && window.CloudSync && typeof window.CloudSync.uploadFileToDrive === 'function') {
       try {
@@ -6034,25 +6156,71 @@ const App = {
           `Bukti_${cleanName}_${curYear}_${String(curMonth).padStart(2, '0')}`,
           'Bukti Transfer Iuran'
         );
-        if (driveUploadedUrl) {
-          newTx.buktiTransfer = driveUploadedUrl;
-        }
+        if (driveUploadedUrl) finalBuktiUrl = driveUploadedUrl;
       } catch (uploadErr) {
         console.warn("Upload bukti ke Google Drive gagal, menyimpan lokal:", uploadErr);
       }
     }
 
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const nowTimeStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
     if (!Array.isArray(this.data.transactions)) this.data.transactions = [];
-    this.data.transactions.unshift(newTx);
+
+    const createdTxs = [];
+    const buildPendingTx = (jenis) => {
+      const isSos = jenis === 'sosial';
+      const fee = isSos ? sosialFee : monthlyFee;
+      const label = isSos ? 'Iuran Sosial' : 'Iuran Bulanan';
+      const prefix = isSos ? 'SOSIAL' : 'IURAN';
+      const uid = `${Date.now().toString().slice(-4)}${isSos ? 'S' : 'B'}`;
+      return {
+        id: `TX-${prefix}-${curYear}-${String(curMonth).padStart(2, '0')}-${uid}`,
+        tanggal: todayStr,
+        waktu: nowTimeStr,
+        tipe: 'masuk',
+        jenisIuran: jenis,
+        kategori: label,
+        judul: `${label} - Bpk. ${resident.nama}`,
+        keterangan: `${label} ${mName} ${curYear} (${resident.alamat})${note ? ` • ${note}` : ''}`,
+        residentId: resident.id,
+        periodeBulan: curMonth,
+        periodeTahun: curYear,
+        blok: resident.alamat,
+        nominal: fee,
+        metode: metode,
+        status: 'Pending',
+        kwitansi: `KW-${prefix}-${resident.id}-${curYear}-${curMonth}-${uid}`,
+        pencatat: `Warga Mandiri (${resident.nama})`,
+        collectorId: 'mandiri',
+        statusSetoran: 'disetor_ke_bendahara',
+        buktiTransfer: finalBuktiUrl
+      };
+    };
+
+    if (payWajib) {
+      this.setDuesStatus(resident.id, curYear, curMonth, 'Pending', 'wajib');
+      const txW = buildPendingTx('wajib');
+      this.data.transactions.unshift(txW);
+      createdTxs.push(txW);
+    }
+    if (paySosial) {
+      this.setDuesStatus(resident.id, curYear, curMonth, 'Pending', 'sosial');
+      const txS = buildPendingTx('sosial');
+      this.data.transactions.unshift(txS);
+      createdTxs.push(txS);
+    }
+
     DB.save(this.data);
 
-    // Kirim sinkronisasi langsung ke Supabase & Google Sheets
-    if (window.SupabaseSync && typeof window.SupabaseSync.saveTransactionDirect === 'function') {
-      window.SupabaseSync.saveTransactionDirect(newTx);
-    }
-    if (window.CloudSync && typeof window.CloudSync.saveTransactionDirect === 'function') {
-      window.CloudSync.saveTransactionDirect(newTx);
-    } else if (window.CloudSync && typeof window.CloudSync.syncNow === 'function') {
+    createdTxs.forEach(txItem => {
+      if (window.SupabaseSync && typeof window.SupabaseSync.saveTransactionDirect === 'function') {
+        window.SupabaseSync.saveTransactionDirect(txItem);
+      }
+      if (window.CloudSync && typeof window.CloudSync.saveTransactionDirect === 'function') {
+        window.CloudSync.saveTransactionDirect(txItem);
+      }
+    });
+    if (window.CloudSync && typeof window.CloudSync.syncNow === 'function' && createdTxs.length > 0) {
       window.CloudSync.syncNow();
     }
 
@@ -6070,8 +6238,9 @@ const App = {
     const driveNotif = driveUploadedUrl
       ? "\n☁️ Bukti pembayaran berhasil diunggah ke Google Drive RT!"
       : (buktiBase64 ? "\n📸 Foto bukti pembayaran tersimpan pada sistem." : "");
+    const paidLabel = [payWajib ? `Iuran Bulanan (${ReportGenerator.formatRupiah(monthlyFee)})` : '', paySosial ? `Iuran Sosial (${ReportGenerator.formatRupiah(sosialFee)})` : ''].filter(Boolean).join(' + ');
 
-    alert(`✅ Konfirmasi pembayaran iuran ${mName} ${curYear} berhasil dikirim!\n\nMetode: ${metode}${driveNotif}\nStatus: Menunggu Verifikasi Bendahara RT.`);
+    alert(`✅ Konfirmasi pembayaran ${paidLabel} (${mName} ${curYear}) berhasil dikirim!\n\nMetode: ${metode}${driveNotif}\nStatus: Menunggu Verifikasi Bendahara RT.`);
   },
 
   previewWargaPendingBukti(year, month) {
@@ -6185,9 +6354,10 @@ const App = {
     tx.status = 'Approved';
     tx.pencatat = `${this.data.settings.bendahara || 'Bendahara RT'} (Bendahara RT)`;
 
-    // Update dues matrix status
+    // Update dues matrix status (dibedakan Bulanan vs Sosial)
+    const jenisTx = this.isSosialTransaction(tx) ? 'sosial' : 'wajib';
     if (tx.residentId && tx.periodeBulan) {
-      this.setDuesStatus(tx.residentId, tx.periodeTahun || 2026, tx.periodeBulan, 'Lunas');
+      this.setDuesStatus(tx.residentId, tx.periodeTahun || 2026, tx.periodeBulan, 'Lunas', jenisTx);
     }
 
     DB.save(this.data);
@@ -6196,14 +6366,14 @@ const App = {
     if (window.SupabaseSync && typeof window.SupabaseSync.saveTransactionDirect === 'function') {
       window.SupabaseSync.saveTransactionDirect(tx);
     }
-    if (window.SupabaseSync && typeof window.SupabaseSync.updateDuesDirect === 'function' && tx.residentId && tx.periodeBulan) {
+    if (jenisTx === 'wajib' && window.SupabaseSync && typeof window.SupabaseSync.updateDuesDirect === 'function' && tx.residentId && tx.periodeBulan) {
       window.SupabaseSync.updateDuesDirect(tx.residentId, tx.periodeTahun || 2026, tx.periodeBulan, 'Lunas');
     }
 
     if (window.CloudSync && typeof window.CloudSync.saveTransactionDirect === 'function') {
       window.CloudSync.saveTransactionDirect(tx);
     }
-    if (window.CloudSync && typeof window.CloudSync.updateDuesDirect === 'function' && tx.residentId && tx.periodeBulan) {
+    if (jenisTx === 'wajib' && window.CloudSync && typeof window.CloudSync.updateDuesDirect === 'function' && tx.residentId && tx.periodeBulan) {
       window.CloudSync.updateDuesDirect(tx.residentId, tx.periodeBulan, 'Lunas');
     }
 
@@ -6236,8 +6406,9 @@ const App = {
     tx.status = 'Batal';
 
     // Kembalikan status matrix iuran menjadi Belum
+    const jenisTx = this.isSosialTransaction(tx) ? 'sosial' : 'wajib';
     if (tx.residentId && tx.periodeBulan) {
-      this.setDuesStatus(tx.residentId, tx.periodeTahun || 2026, tx.periodeBulan, 'Belum');
+      this.setDuesStatus(tx.residentId, tx.periodeTahun || 2026, tx.periodeBulan, 'Belum', jenisTx);
     }
 
     DB.save(this.data);
@@ -6246,14 +6417,14 @@ const App = {
     if (window.SupabaseSync && typeof window.SupabaseSync.saveTransactionDirect === 'function') {
       window.SupabaseSync.saveTransactionDirect(tx);
     }
-    if (window.SupabaseSync && typeof window.SupabaseSync.updateDuesDirect === 'function' && tx.residentId && tx.periodeBulan) {
+    if (jenisTx === 'wajib' && window.SupabaseSync && typeof window.SupabaseSync.updateDuesDirect === 'function' && tx.residentId && tx.periodeBulan) {
       window.SupabaseSync.updateDuesDirect(tx.residentId, tx.periodeTahun || 2026, tx.periodeBulan, 'Belum');
     }
 
     if (window.CloudSync && typeof window.CloudSync.saveTransactionDirect === 'function') {
       window.CloudSync.saveTransactionDirect(tx);
     }
-    if (window.CloudSync && typeof window.CloudSync.updateDuesDirect === 'function' && tx.residentId && tx.periodeBulan) {
+    if (jenisTx === 'wajib' && window.CloudSync && typeof window.CloudSync.updateDuesDirect === 'function' && tx.residentId && tx.periodeBulan) {
       window.CloudSync.updateDuesDirect(tx.residentId, tx.periodeBulan, 'Belum');
     }
 
@@ -7815,6 +7986,7 @@ const App = {
     this.data.residents = [];
     this.data.transactions = [];
     this.data.duesMatrix = {};
+    this.data.duesSosialMatrix = {};
     this.data.talangan = [];
     this.data.setoranBlok = [];
     this.data.masjidTransactions = [];
