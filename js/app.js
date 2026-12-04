@@ -1449,7 +1449,6 @@ const App = {
 
   async loginSubmit(event) {
     event.preventDefault();
-    this.data = DB.load(); // Refresh data dari storage agar akun dan status paling mutakhir
     const username = (document.getElementById('authUsername')?.value || '').trim();
     const pass = (document.getElementById('authPassword')?.value || '').trim();
 
@@ -1457,6 +1456,17 @@ const App = {
       alert("Harap masukkan Username / NIK / No. WhatsApp dan Password akun Anda!");
       return;
     }
+
+    // Pastikan sinkronisasi awal Supabase selesai (maks 2.5 detik) agar HP baru langsung punya data Petugas & Warga terbaru
+    if (window.SupabaseSync && window.SupabaseSync.isConfigured() && window.SupabaseSync._initialPullPromise) {
+      try {
+        await Promise.race([
+          window.SupabaseSync._initialPullPromise,
+          new Promise((resolve) => setTimeout(resolve, 2500))
+        ]);
+      } catch {}
+    }
+    this.data = DB.load(); // Refresh data dari storage agar akun dan status paling mutakhir
 
     const cleanPhoneInput = username.startsWith('0') ? '62' + username.slice(1) : (username.startsWith('+62') ? username.slice(1) : username);
     const inputLower = username.toLowerCase();
@@ -1496,8 +1506,9 @@ const App = {
       );
     });
 
-    // 5. Jika bukan Pengurus/Masjid/Petugas dan belum ditemukan di lokal, cari secara online di Supabase
-    if (!isAdminUser && !isMasjidUser && !collector && !resident) {
+    // 5. Jika bukan Pengurus/Masjid dan data Warga belum ditemukan di lokal, cari secara online di Supabase
+    // (tetap cari meski username/HP juga terdaftar sebagai Petugas agar akun ganda Petugas+Warga tidak gagal)
+    if (!isAdminUser && !isMasjidUser && !resident) {
       if (window.SupabaseSync && typeof window.SupabaseSync.findResidentOnline === 'function') {
         const onlineRes = await window.SupabaseSync.findResidentOnline(username, cleanPhoneInput);
         if (onlineRes) {
@@ -1679,6 +1690,82 @@ const App = {
     }
     this.showAppLayout();
     this.switchTab('dashboard');
+  },
+
+  findLinkedResidentForCollector(collector) {
+    if (!collector) return null;
+    const cPhone = String(collector.phone || '').replace(/^'/, '').replace(/\D/g, '');
+    const cNama = String(collector.nama || '').trim().toLowerCase();
+    return (this.data.residents || []).find(r => {
+      if (collector.residentId && r.id === collector.residentId) return true;
+      const rPhone = String(r.phone || '').replace(/^'/, '').replace(/\D/g, '');
+      const rNama = String(r.nama || '').trim().toLowerCase();
+      return (cPhone && rPhone && (rPhone === cPhone || rPhone.endsWith(cPhone.slice(-9)))) || (cNama && rNama === cNama);
+    }) || null;
+  },
+
+  findLinkedCollectorForResident(resident) {
+    if (!resident) return null;
+    const rPhone = String(resident.phone || '').replace(/^'/, '').replace(/\D/g, '');
+    const rNama = String(resident.nama || '').trim().toLowerCase();
+    return (this.data.collectors || []).find(c => {
+      if (c.residentId && c.residentId === resident.id) return true;
+      const cPhone = String(c.phone || '').replace(/^'/, '').replace(/\D/g, '');
+      const cNama = String(c.nama || '').trim().toLowerCase();
+      return (rPhone && cPhone && (cPhone === rPhone || cPhone.endsWith(rPhone.slice(-9)))) || (rNama && cNama === rNama);
+    }) || null;
+  },
+
+  switchBetweenCollectorAndResident(targetRole) {
+    const curUser = AppState.currentUser || {};
+    if (targetRole === 'warga') {
+      const col = (this.data.collectors || []).find(c => c.id === curUser.collectorId) || curUser;
+      const res = this.findLinkedResidentForCollector(col);
+      if (!res) {
+        alert('Data akun Warga Anda tidak ditemukan di daftar KK.');
+        return;
+      }
+      this.setAuthSession({
+        role: 'warga',
+        name: res.nama,
+        residentId: res.id,
+        blok: res.blok,
+        noRumah: res.noRumah,
+        alamat: res.alamat
+      });
+      this.renderRoleUI();
+      this.renderDashboard();
+      this.renderTransactions();
+      this.renderWargaProfile();
+      this.renderWargaIuranHistory();
+      this.renderWargaMasjidTransparansi();
+      if (window.PushNotif) window.PushNotif.initForCurrentSession();
+      this.switchTab('dashboard');
+    } else if (targetRole === 'petugas') {
+      const res = (this.data.residents || []).find(r => r.id === (AppState.currentResidentId || curUser.residentId));
+      const col = this.findLinkedCollectorForResident(res);
+      if (!col) {
+        alert('Akun Anda tidak terdaftar sebagai Petugas Penagih Blok.');
+        return;
+      }
+      this.setAuthSession({
+        role: 'petugas',
+        name: col.nama,
+        collectorId: col.id,
+        username: col.username,
+        blokTugas: col.blokTugas,
+        assignedBlocks: Array.isArray(col.assignedBlocks) ? col.assignedBlocks : [col.blokTugas],
+        phone: String(col.phone || '')
+      });
+      this.renderRoleUI();
+      this.renderResidents();
+      this.renderDuesMatrix();
+      this.renderSetoranBlok();
+      this.renderDashboard();
+      this.updateNotificationBadge();
+      if (window.PushNotif) window.PushNotif.initForCurrentSession();
+      this.switchTab('iuran');
+    }
   },
 
   setAuthSession(user) {
@@ -2151,6 +2238,8 @@ const App = {
 
         const getBadgeCls = (st) => st === 'Lunas' ? 'badge-approved' : (st === 'Pending' ? 'badge-pending' : 'badge-keluar');
 
+        const linkedCol = resident ? this.findLinkedCollectorForResident(resident) : null;
+
         wargaPersonalBox.innerHTML = `
           <div style="background: #f0fdfa; border: 1px solid #ccfbf1; border-radius: 16px; padding: 16px 20px; margin-bottom: 22px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
             <div>
@@ -2169,7 +2258,7 @@ const App = {
                 Total per bulan: <strong>${ReportGenerator.formatRupiah(monthlyFee + sosialFee)}</strong> • Rekening RT: <strong>${this.data.settings.nomorRekeningRT}</strong>
               </div>
             </div>
-            <div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
               ${!bothLunas ? `
                 <button class="btn-teal-pill" onclick="App.openWargaBayarModal(${curYear}, ${curMonth})">
                   💳 Konfirmasi / Bayar Iuran
@@ -2179,6 +2268,11 @@ const App = {
                   ✅ Lunas • Cetak Bukti Kwitansi
                 </button>
               `}
+              ${linkedCol ? `
+                <button type="button" class="btn-outline-pill" style="border-color:#0f766e; color:#0f766e; font-weight:700; background:#ffffff;" onclick="App.switchBetweenCollectorAndResident('petugas')">
+                  🛡️ Tugas Petugas (${linkedCol.blokTugas})
+                </button>
+              ` : ''}
             </div>
           </div>
           <div id="wargaPushNotifSlot" style="margin-bottom: 18px;"></div>
@@ -2203,6 +2297,7 @@ const App = {
           .reduce((sum, s) => sum + (Number(s.nominalTotal) || 0), 0);
         const kasDiTangan = Math.max(0, totalUang - remitted);
 
+        const linkedRes = this.findLinkedResidentForCollector(user);
         wargaPersonalBox.innerHTML = `
           <div style="background: linear-gradient(135deg, #f0fdfa, #ccfbf1); border: 1px solid #99f6e4; border-radius: 16px; padding: 18px 22px; margin-bottom: 22px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; box-shadow: 0 4px 12px rgba(13, 148, 136, 0.08);">
             <div>
@@ -2224,6 +2319,11 @@ const App = {
               <button class="btn-outline-pill" style="border-color: #0d9488; color: #0d9488; font-weight: 700; background: #fff;" onclick="App.switchTab('setoran-blok')">
                 📤 Setor Kas ke Bendahara
               </button>
+              ${linkedRes ? `
+                <button type="button" class="btn-outline-pill" style="border-color: #0284c7; color: #0369a1; font-weight: 700; background: #f0f9ff;" onclick="App.switchBetweenCollectorAndResident('warga')">
+                  🏠 Portal Warga Saya
+                </button>
+              ` : ''}
             </div>
           </div>
         `;

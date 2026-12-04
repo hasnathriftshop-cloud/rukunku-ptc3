@@ -89,7 +89,7 @@ const SupabaseSync = {
     this.updateStatusUI();
 
     // Auto pull data terbaru dari Supabase saat aplikasi dibuka
-    this.pullFromSupabase({ silent: true });
+    this._initialPullPromise = this.pullFromSupabase({ silent: true });
   },
 
   setupRealtime() {

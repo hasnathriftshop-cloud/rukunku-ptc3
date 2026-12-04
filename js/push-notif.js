@@ -258,22 +258,38 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
     return permGranted;
   },
 
-  async getSwRegistrationWithTimeout(timeoutMs = 4000) {
+  async getSwRegistrationWithTimeout(timeoutMs = 6000) {
     if (!('serviceWorker' in navigator)) return null;
     try {
       let reg = await navigator.serviceWorker.getRegistration();
       if (!reg) {
         reg = await navigator.serviceWorker.register('sw.js');
       }
+      if (reg && reg.waiting && typeof reg.waiting.postMessage === 'function') {
+        reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+      }
+      if (reg && !reg.active) {
+        const pending = reg.installing || reg.waiting;
+        if (pending) {
+          await Promise.race([
+            new Promise((resolve) => {
+              const onState = () => {
+                if (pending.state === 'activated' || reg.active) {
+                  pending.removeEventListener('statechange', onState);
+                  resolve();
+                }
+              };
+              pending.addEventListener('statechange', onState);
+            }),
+            new Promise((resolve) => setTimeout(resolve, timeoutMs))
+          ]);
+        }
+      }
       const readyReg = await Promise.race([
         navigator.serviceWorker.ready,
         new Promise((resolve) => setTimeout(() => resolve(null), timeoutMs))
       ]);
-      const finalReg = readyReg || reg;
-      if (finalReg && finalReg.waiting && typeof finalReg.waiting.postMessage === 'function') {
-        finalReg.waiting.postMessage({ type: 'SKIP_WAITING' });
-      }
-      return finalReg || null;
+      return readyReg || reg || null;
     } catch (e) {
       console.warn('[PushNotif] SW registration error:', e);
       return null;
@@ -282,25 +298,39 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
 
   async syncExistingPwaSubscription({ silent = false } = {}) {
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) return false;
-    const reg = await this.getSwRegistrationWithTimeout(4000);
+    const reg = await this.getSwRegistrationWithTimeout(6000);
     if (!reg || !reg.pushManager) return false;
     let sub = await reg.pushManager.getSubscription();
     if (!sub && !silent) {
-      sub = await reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: this.urlBase64ToUint8Array(this.VAPID_PUBLIC_KEY)
-      });
+      try {
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: this.urlBase64ToUint8Array(this.VAPID_PUBLIC_KEY)
+        });
+      } catch (err) {
+        // Coba sekali lagi jika SW baru saja selesai aktif
+        await new Promise((r) => setTimeout(r, 600));
+        const reg2 = await this.getSwRegistrationWithTimeout(3000);
+        if (reg2 && reg2.pushManager) {
+          sub = await reg2.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: this.urlBase64ToUint8Array(this.VAPID_PUBLIC_KEY)
+          });
+        } else {
+          throw err;
+        }
+      }
     }
     if (!sub) return false;
     const json = sub.toJSON();
     const st = this.getLocalSubState();
     this.saveLocalSubState({ ...st, pwaEnabled: true, endpoint: json.endpoint });
-    await this.sendSubscribeToServer({
+    const srv = await this.sendSubscribeToServer({
       platform: 'pwa',
       endpoint: json.endpoint,
       keys: json.keys || {}
     });
-    return true;
+    return Boolean(srv && srv.ok);
   },
 
   async sendSubscribeToServer(payload) {
@@ -638,7 +668,7 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
           <div class="warga-push-card-row">
             <div>
               <div class="warga-push-title">📲 Install ke Layar Utama untuk Notifikasi HP</div>
-              <div class="warga-push-desc">Di iPhone/iPad (iOS 16.4+), pilih <strong>Share &gt; Tambah ke Layar Utama</strong> lalu buka dari ikon RukunKu untuk mengaktifkan notifikasi otomatis setiap tanggal 1.</div>
+              <div class="warga-push-desc">Jika membuka link dari WhatsApp, pilih titik tiga (⋮) &gt; <strong>Buka di Chrome</strong> (Android) atau buka di <strong>Safari &gt; Share &gt; Tambah ke Layar Utama</strong> (iPhone iOS 16.4+) untuk mengaktifkan notifikasi otomatis setiap tanggal 1.</div>
             </div>
           </div>
           ${noticesHtml}
