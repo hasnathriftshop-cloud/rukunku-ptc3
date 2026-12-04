@@ -222,6 +222,9 @@ const App = {
         this.renderFinancialReport();
         this.updateNotificationBadge();
       }
+      if (window.PushNotif && typeof window.PushNotif.initForCurrentSession === 'function') {
+        window.PushNotif.initForCurrentSession();
+      }
     } else {
       // Pastikan semua modal overlay tertutup saat pertama kali membuka layar login
       document.querySelectorAll('.modal-overlay').forEach(modal => {
@@ -1543,6 +1546,7 @@ const App = {
       this.renderFinancialReport();
 
       alert(`Selamat datang kembali, ${user.name}! (Pengurus / Bendahara Umum)`);
+      if (window.PushNotif) window.PushNotif.initForCurrentSession();
       this.switchTab('dashboard');
       return;
     }
@@ -1606,6 +1610,7 @@ const App = {
       this.updateNotificationBadge();
 
       alert(`Selamat bertugas, ${collector.nama}!\nAnda masuk sebagai Petugas Penagih ${collector.blokTugas}.`);
+      if (window.PushNotif) window.PushNotif.initForCurrentSession();
       this.switchTab('iuran');
       return;
     }
@@ -1636,6 +1641,7 @@ const App = {
       this.renderTransactions();
 
       alert(`Selamat datang Bpk/Ibu ${resident.nama}! Anda otomatis masuk ke Portal Warga.`);
+      if (window.PushNotif) window.PushNotif.initForCurrentSession();
       this.switchTab('dashboard');
       return;
     }
@@ -2168,7 +2174,9 @@ const App = {
               `}
             </div>
           </div>
+          <div id="wargaPushNotifSlot" style="margin-bottom: 18px;"></div>
         `;
+        if (window.PushNotif) window.PushNotif.refreshWargaCard();
       } else if (AppState.currentRole === 'petugas') {
         const user = AppState.currentUser || {};
         const myResidents = (this.data.residents || []).filter(r => this.isResidentInCollectorScope(r));
@@ -2202,6 +2210,9 @@ const App = {
             <div style="display: flex; gap: 10px; flex-wrap: wrap;">
               <button class="btn-teal-pill" onclick="App.switchTab('iuran')">
                 📋 Lembar Tagihan Blok
+              </button>
+              <button class="btn-outline-pill" style="border-color: #f59e0b; color: #b45309; font-weight: 700; background: #fffbeb;" onclick="PushNotif.openPushReminderModal()">
+                🔔 Kirim Notif Tgl 10
               </button>
               <button class="btn-outline-pill" style="border-color: #0d9488; color: #0d9488; font-weight: 700; background: #fff;" onclick="App.switchTab('setoran-blok')">
                 📤 Setor Kas ke Bendahara
@@ -5175,6 +5186,7 @@ const App = {
   },
 
   renderWargaProfile() {
+    if (window.PushNotif) window.PushNotif.refreshWargaCard();
     const resident = this.getCurrentResident();
     const container = document.getElementById('wargaProfileContainer');
     if (!container || !resident) return;

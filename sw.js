@@ -2,7 +2,7 @@
  * RukunKu Service Worker (PWA Offline & Caching Strategy)
  * Versi: 2026-12-01
  */
-const CACHE_NAME = 'rukunku-static-v20261204_01';
+const CACHE_NAME = 'rukunku-static-v20261204_02';
 
 const CORE_ASSETS = [
   '/',
@@ -13,6 +13,7 @@ const CORE_ASSETS = [
   '/js/supabase-sync.js',
   '/js/cloud-sync.js',
   '/js/report-pdf.js',
+  '/js/push-notif.js',
   '/js/app.js',
   '/assets/icon-192.png',
   '/assets/icon-512.png',
@@ -83,13 +84,14 @@ self.addEventListener('message', (event) => {
 self.addEventListener('fetch', (event) => {
   const req = event.request;
 
-  // Abaikan request non-GET (POST/PATCH/DELETE ke Supabase/GAS)
+  // Abaikan request non-GET (POST/PATCH/DELETE ke Supabase/GAS/Vercel API)
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
 
-  // Abaikan API eksternal / realtime / Supabase REST agar data selalu segar dari server
+  // Abaikan API backend push dan API eksternal / realtime / Supabase REST
   if (
+    url.pathname.startsWith('/api/') ||
     url.hostname.includes('supabase.co') ||
     url.hostname.includes('script.google.com') ||
     url.hostname.includes('script.googleusercontent.com') ||
@@ -155,4 +157,57 @@ self.addEventListener('fetch', (event) => {
       })
     );
   }
+});
+
+// ============================================================================
+// Web Push Notification Handler (Background & Saat Aplikasi Tertutup)
+// ============================================================================
+self.addEventListener('push', (event) => {
+  let payload = {
+    title: 'Pengingat Iuran RukunKu 🔔',
+    body: 'Ada pemberitahuan pembayaran Iuran Bulanan / Iuran Sosial RT.',
+    icon: '/assets/icon-192.png',
+    badge: '/assets/icon-192.png',
+    tag: 'rukunku-iuran-notif',
+    data: { url: '/?tab=warga-iuran' }
+  };
+
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      payload = { ...payload, ...parsed };
+    } catch {
+      payload.body = event.data.text() || payload.body;
+    }
+  }
+
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      icon: payload.icon || '/assets/icon-192.png',
+      badge: payload.badge || '/assets/icon-192.png',
+      tag: payload.tag || 'rukunku-iuran-notif',
+      renotify: true,
+      vibrate: [200, 100, 200],
+      data: payload.data || { url: '/?tab=warga-iuran' }
+    })
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
+
+  event.waitUntil(
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+      for (const client of windowClients) {
+        if ('focus' in client) {
+          return client.focus();
+        }
+      }
+      if (clients.openWindow) {
+        return clients.openWindow(targetUrl);
+      }
+    })
+  );
 });

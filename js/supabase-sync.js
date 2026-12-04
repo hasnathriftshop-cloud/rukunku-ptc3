@@ -99,6 +99,12 @@ const SupabaseSync = {
         .channel('rukunku-all-changes')
         .on('postgres_changes', { event: '*', schema: 'public' }, (payload) => {
           console.log("⚡ Supabase Realtime Change detected:", payload.table, payload.eventType);
+          if (payload.table === 'rt_notifications') {
+            if (window.PushNotif && typeof window.PushNotif.fetchLatestWargaNotifications === 'function') {
+              window.PushNotif.fetchLatestWargaNotifications();
+            }
+            return;
+          }
           this.pullFromSupabase({ silent: true });
         })
         .subscribe((status) => {
