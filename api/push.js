@@ -229,8 +229,8 @@ async function dispatchToSubscriptions({ title, body, url, kategori, targetResid
             title: msgTitle,
             body: msgBody,
             icon: '/assets/icon-192.png',
-            badge: '/assets/icon-192.png',
-            tag: `rukunku-${kategori || 'iuran'}-${periodeTahun || ''}-${periodeBulan || ''}`,
+            badge: '/assets/badge-72.png',
+            tag: `rukunku-${kategori || 'iuran'}-${periodeTahun || ''}-${periodeBulan || ''}-${Date.now()}`,
             data: { url: url || '/?tab=warga-iuran', residentId: sub.resident_id || null }
           })
         );

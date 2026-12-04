@@ -246,9 +246,32 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
     return permGranted;
   },
 
+  async getSwRegistrationWithTimeout(timeoutMs = 4000) {
+    if (!('serviceWorker' in navigator)) return null;
+    try {
+      let reg = await navigator.serviceWorker.getRegistration();
+      if (!reg) {
+        reg = await navigator.serviceWorker.register('sw.js');
+      }
+      const readyReg = await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise((resolve) => setTimeout(() => resolve(null), timeoutMs))
+      ]);
+      const finalReg = readyReg || reg;
+      if (finalReg && finalReg.waiting && typeof finalReg.waiting.postMessage === 'function') {
+        finalReg.waiting.postMessage({ type: 'SKIP_WAITING' });
+      }
+      return finalReg || null;
+    } catch (e) {
+      console.warn('[PushNotif] SW registration error:', e);
+      return null;
+    }
+  },
+
   async syncExistingPwaSubscription({ silent = false } = {}) {
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) return false;
-    const reg = await navigator.serviceWorker.ready;
+    const reg = await this.getSwRegistrationWithTimeout(4000);
+    if (!reg || !reg.pushManager) return false;
     let sub = await reg.pushManager.getSubscription();
     if (!sub && !silent) {
       sub = await reg.pushManager.subscribe({
@@ -338,7 +361,7 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
     return true || subscribed;
   },
 
-  async showDeviceNotification(title, body, url = '/?tab=warga-iuran') {
+  async showDeviceNotification(title, body, url = '/?tab=warga-iuran', extraOpts = {}) {
     if (this.isNativeApk()) {
       const LocalNotifications = window.Capacitor?.Plugins?.LocalNotifications;
       if (LocalNotifications) {
@@ -362,20 +385,24 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
     const options = {
       body,
       icon: '/assets/icon-192.png',
-      badge: '/assets/icon-192.png',
-      vibrate: [200, 100, 200],
-      tag: 'rukunku-reminder-' + new Date().toISOString().slice(0, 10),
+      badge: '/assets/badge-72.png',
+      vibrate: [250, 100, 250],
+      renotify: true,
+      silent: false,
+      tag: extraOpts.tag || ('rukunku-notif-' + Date.now()),
       data: { url }
     };
 
     if ('serviceWorker' in navigator) {
       try {
-        const reg = await navigator.serviceWorker.ready;
+        const reg = await this.getSwRegistrationWithTimeout(4000);
         if (reg && typeof reg.showNotification === 'function') {
           await reg.showNotification(title, options);
           return true;
         }
-      } catch {}
+      } catch (e) {
+        console.warn('[PushNotif] showNotification error:', e);
+      }
     }
 
     try {
@@ -386,20 +413,39 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
     }
   },
 
+  setTestFeedbackHtml(html) {
+    this._lastTestFeedback = html;
+    document.querySelectorAll('[data-push-test-feedback]').forEach(el => {
+      el.innerHTML = html;
+      el.style.display = html ? 'block' : 'none';
+    });
+  },
+
   async testLocalNotification() {
     if (this.getPermissionStatus() !== 'granted') {
       return this.enableNotifications();
     }
+    this.setTestFeedbackHtml('<span style="color:#0369a1;">⏳ Mengirim notifikasi uji ke bilah HP...</span>');
     const app = window.App;
     const monthlyFee = Number(app?.data?.settings?.iuranWajibBulanan) || 50000;
     const sosialFee = Number(app?.data?.settings?.iuranSosialKematian) || 5000;
     const total = monthlyFee + sosialFee;
+    const waktu = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     const ok = await this.showDeviceNotification(
-      'Uji Notifikasi RukunKu 🔔',
-      `Pengingat aktif! Iuran Bulanan Rp ${monthlyFee.toLocaleString('id-ID')} + Sosial Rp ${sosialFee.toLocaleString('id-ID')} = Rp ${total.toLocaleString('id-ID')}/bulan.`
+      `Uji Notifikasi RukunKu (${waktu}) 🔔`,
+      `Pengingat aktif! Iuran Bulanan Rp ${monthlyFee.toLocaleString('id-ID')} + Sosial Rp ${sosialFee.toLocaleString('id-ID')} = Rp ${total.toLocaleString('id-ID')}/bulan.`,
+      '/?tab=warga-iuran',
+      { tag: 'rukunku-uji-' + Date.now() }
     );
-    if (!ok) {
-      alert('Gagal memunculkan notifikasi sistem. Pastikan izin notifikasi HP/browser sudah aktif.');
+    if (ok) {
+      this.setTestFeedbackHtml(
+        `<span style="color:#047857; font-weight:600;">✅ Notifikasi uji (${waktu}) telah dikirim ke HP! Tarik bilah atas layar HP untuk melihatnya. Jika tidak berbunyi, cek Setelan HP &gt; Aplikasi &gt; Chrome/RukunKu &gt; Notifikasi.</span>`
+      );
+    } else {
+      this.setTestFeedbackHtml(
+        '<span style="color:#dc2626; font-weight:600;">❌ Gagal memunculkan notifikasi sistem. Muat ulang aplikasi atau periksa izin notifikasi HP Anda.</span>'
+      );
+      alert('Gagal memunculkan notifikasi sistem. Silakan tutup & buka ulang RukunKu lalu coba lagi.');
     }
     return ok;
   },
@@ -541,6 +587,7 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
     }
 
     if (perm === 'granted' && subscribed) {
+      const fbHtml = this._lastTestFeedback || '';
       return `
         <div class="warga-push-card is-active">
           <div class="warga-push-card-row">
@@ -550,6 +597,7 @@ CREATE POLICY "Allow All rt_notifications" ON public.rt_notifications FOR ALL US
             </div>
             <button type="button" class="btn-outline-pill warga-push-btn" onclick="PushNotif.testLocalNotification()">Uji Notif</button>
           </div>
+          <div data-push-test-feedback style="display:${fbHtml ? 'block' : 'none'}; font-size:11.5px; line-height:1.45; background:#ffffff; border:1px solid #a7f3d0; border-radius:10px; padding:8px 10px;">${fbHtml}</div>
           ${noticesHtml}
         </div>
       `;

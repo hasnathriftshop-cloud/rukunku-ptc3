@@ -2,7 +2,7 @@
  * RukunKu Service Worker (PWA Offline & Caching Strategy)
  * Versi: 2026-12-01
  */
-const CACHE_NAME = 'rukunku-static-v20261204_02';
+const CACHE_NAME = 'rukunku-static-v20261204_03';
 
 const CORE_ASSETS = [
   '/',
@@ -15,6 +15,7 @@ const CORE_ASSETS = [
   '/js/report-pdf.js',
   '/js/push-notif.js',
   '/js/app.js',
+  '/assets/badge-72.png',
   '/assets/icon-192.png',
   '/assets/icon-512.png',
   '/assets/icon-maskable.png',
@@ -167,7 +168,7 @@ self.addEventListener('push', (event) => {
     title: 'Pengingat Iuran RukunKu 🔔',
     body: 'Ada pemberitahuan pembayaran Iuran Bulanan / Iuran Sosial RT.',
     icon: '/assets/icon-192.png',
-    badge: '/assets/icon-192.png',
+    badge: '/assets/badge-72.png',
     tag: 'rukunku-iuran-notif',
     data: { url: '/?tab=warga-iuran' }
   };
@@ -185,8 +186,8 @@ self.addEventListener('push', (event) => {
     self.registration.showNotification(payload.title, {
       body: payload.body,
       icon: payload.icon || '/assets/icon-192.png',
-      badge: payload.badge || '/assets/icon-192.png',
-      tag: payload.tag || 'rukunku-iuran-notif',
+      badge: payload.badge || '/assets/badge-72.png',
+      tag: payload.tag || ('rukunku-iuran-' + Date.now()),
       renotify: true,
       vibrate: [200, 100, 200],
       data: payload.data || { url: '/?tab=warga-iuran' }
