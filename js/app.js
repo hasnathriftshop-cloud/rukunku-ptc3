@@ -747,10 +747,13 @@ const App = {
       document.querySelectorAll('.petugas-only').forEach(el => el.style.display = 'none');
       document.querySelectorAll('.warga-only').forEach(el => el.style.display = 'none');
     } else if (isPengurus) {
-      if (rolePillText) rolePillText.textContent = 'Mode: Bendahara / Pengurus RT';
-      if (userNameDisplay) userNameDisplay.textContent = this.data.settings.ketuaRt || 'Pengurus RT';
-      if (userRoleDisplay) userRoleDisplay.textContent = `Ketua / Pengurus ${this.data.settings.rtName || 'RT'}`;
-      if (avatarImg) avatarImg.textContent = (this.data.settings.ketuaRt || 'RT').split(' ').map(n=>n[0]).join('').slice(0, 2);
+      const user = AppState.currentUser || {};
+      const jabatanLabel = user.jabatan || `Ketua / Pengurus ${this.data.settings.rtName || 'RT'}`;
+      const displayNama = user.name || this.data.settings.ketuaRt || 'Pengurus RT';
+      if (rolePillText) rolePillText.textContent = user.jabatan ? `Mode: ${user.jabatan}` : 'Mode: Bendahara / Pengurus RT';
+      if (userNameDisplay) userNameDisplay.textContent = displayNama;
+      if (userRoleDisplay) userRoleDisplay.textContent = jabatanLabel;
+      if (avatarImg) avatarImg.textContent = (displayNama || 'RT').split(' ').map(n => n[0]).join('').slice(0, 2);
 
       if (dashboardTitleText) dashboardTitleText.textContent = 'Buku Kas & Transaksi Lingkungan';
       if (dashboardSubText) dashboardSubText.textContent = `Kelola keuangan, iuran, dan administrasi ${this.data.settings.rtName} ${this.data.settings.perumahan}`;
@@ -780,10 +783,12 @@ const App = {
       document.querySelectorAll('.warga-only').forEach(el => el.style.display = 'none');
       document.querySelectorAll('.masjid-only').forEach(el => el.style.display = 'none');
     } else {
-      // Warga Mode
-      const currentResident = this.data.residents.find(r => r.id === AppState.currentResidentId) || this.data.residents[0];
+      // Warga Mode — gunakan getCurrentResident() agar tidak tertukar ke residents[0]
+      const currentResident = this.getCurrentResident();
       const resName = currentResident ? currentResident.nama : (AppState.currentUser?.name || 'Warga RT');
-      const resAddress = currentResident ? `${currentResident.blok} No. ${currentResident.noRumah}` : 'Warga';
+      const resAddress = currentResident
+        ? `${currentResident.blok || ''} No. ${currentResident.noRumah || '-'}`.trim()
+        : (AppState.currentUser?.alamat || 'Warga');
 
       if (rolePillText) rolePillText.textContent = `Mode Warga (${resAddress})`;
       if (userNameDisplay) userNameDisplay.textContent = resName;
@@ -1592,10 +1597,44 @@ const App = {
       return;
     }
 
-    // C. Petugas Penagih Blok (jika warga yang sama juga menjadi petugas, cek kecocokan password petugas dulu;
-    // bila tidak cocok dan akun warga ada, lanjutkan pengecekan akun Warga di bagian D)
+    // C. Petugas Penagih Blok & Pengurus Khusus (Ketua RT / Bendahara Umum)
     const collectorPassValid = collector && (pass === collector.password || pass === '123');
     if (collector && collectorPassValid) {
+      const colRole = collector.role || 'petugas';
+      if (colRole === 'ketua_rt' || colRole === 'bendahara_rt') {
+        const jabatanText = colRole === 'ketua_rt' ? 'Ketua RT' : 'Bendahara Umum / RT';
+        const user = {
+          role: 'pengurus',
+          jabatan: jabatanText,
+          collectorRole: colRole,
+          collectorId: collector.id,
+          name: collector.nama,
+          username: collector.username,
+          phone: String(collector.phone || '')
+        };
+        this.setAuthSession(user);
+
+        document.querySelectorAll('.modal-overlay').forEach(m => m.classList.remove('active'));
+        this.showAppLayout();
+
+        this.renderRoleUI();
+        this.renderChart();
+        this.renderDashboard();
+        this.renderResidents();
+        this.renderTransactions();
+        this.renderDuesMatrix();
+        this.renderSetoranBlok();
+        this.renderKelolaPetugasPage();
+        this.renderTalangan();
+        this.renderFinancialReport();
+        this.updateNotificationBadge();
+
+        alert(`Selamat datang, ${collector.nama} (${jabatanText})!`);
+        if (window.PushNotif) window.PushNotif.initForCurrentSession();
+        this.switchTab('dashboard');
+        return;
+      }
+
       const user = {
         role: 'petugas',
         name: collector.nama,
@@ -1624,7 +1663,7 @@ const App = {
     }
 
     if (collector && !resident) {
-      alert("Password akun Petugas Penagih salah! Silakan periksa kembali.");
+      alert("Password akun Petugas / Pengurus salah! Silakan periksa kembali.");
       return;
     }
 
@@ -1633,7 +1672,7 @@ const App = {
       const validPass = resident.password || '123456';
       if (pass !== validPass && pass !== '123456') {
         alert(collector
-          ? "Password salah! Pastikan Anda memasukkan password Akun Warga (atau password Petugas Penagih Blok)."
+          ? "Password salah! Pastikan Anda memasukkan password Akun Warga (atau password Petugas/Pengurus)."
           : "Password akun warga salah! Silakan periksa kembali password Anda.");
         return;
       }
@@ -1642,6 +1681,8 @@ const App = {
         role: 'warga',
         name: resident.nama,
         residentId: resident.id,
+        nik: resident.nik || '',
+        phone: resident.phone || '',
         blok: resident.blok,
         noRumah: resident.noRumah,
         alamat: resident.alamat
@@ -1729,6 +1770,8 @@ const App = {
         role: 'warga',
         name: res.nama,
         residentId: res.id,
+        nik: res.nik || '',
+        phone: res.phone || '',
         blok: res.blok,
         noRumah: res.noRumah,
         alamat: res.alamat
@@ -1745,7 +1788,34 @@ const App = {
       const res = (this.data.residents || []).find(r => r.id === (AppState.currentResidentId || curUser.residentId));
       const col = this.findLinkedCollectorForResident(res);
       if (!col) {
-        alert('Akun Anda tidak terdaftar sebagai Petugas Penagih Blok.');
+        alert('Akun Anda tidak terdaftar sebagai Petugas atau Pengurus RT.');
+        return;
+      }
+      const colRole = col.role || 'petugas';
+      if (colRole === 'ketua_rt' || colRole === 'bendahara_rt') {
+        const jabatanText = colRole === 'ketua_rt' ? 'Ketua RT' : 'Bendahara Umum / RT';
+        this.setAuthSession({
+          role: 'pengurus',
+          jabatan: jabatanText,
+          collectorRole: colRole,
+          collectorId: col.id,
+          name: col.nama,
+          username: col.username,
+          phone: String(col.phone || '')
+        });
+        this.renderRoleUI();
+        this.renderChart();
+        this.renderDashboard();
+        this.renderResidents();
+        this.renderTransactions();
+        this.renderDuesMatrix();
+        this.renderSetoranBlok();
+        this.renderKelolaPetugasPage();
+        this.renderTalangan();
+        this.renderFinancialReport();
+        this.updateNotificationBadge();
+        if (window.PushNotif) window.PushNotif.initForCurrentSession();
+        this.switchTab('dashboard');
         return;
       }
       this.setAuthSession({
@@ -1817,7 +1887,7 @@ const App = {
     }
   },
 
-  registerWargaSubmit(event) {
+  async registerWargaSubmit(event) {
     event.preventDefault();
     const nama = document.getElementById('regNama').value.trim();
     const phone = document.getElementById('regPhone').value.trim();
@@ -1845,25 +1915,36 @@ const App = {
       return;
     }
 
-    // Check duplicate NIK
-    const existing = (this.data.residents || []).find(r => r.nik === nik);
+    // Tunggu sinkronisasi awal Supabase agar pengecekan duplikat akurat
+    if (window.SupabaseSync && window.SupabaseSync.isConfigured() && window.SupabaseSync._initialPullPromise) {
+      try {
+        await Promise.race([
+          window.SupabaseSync._initialPullPromise,
+          new Promise((resolve) => setTimeout(resolve, 2500))
+        ]);
+      } catch {}
+    }
+    this.data = DB.load();
+
+    const cleanPhone = phone.startsWith('0') ? '62' + phone.slice(1) : (phone.startsWith('+62') ? phone.slice(1) : phone);
+
+    // Cek duplikat NIK atau Nomor WhatsApp (juga secara online bila tersedia)
+    let existing = (this.data.residents || []).find(r =>
+      (r.nik && r.nik === nik) ||
+      (r.phone && (r.phone === phone || r.phone === cleanPhone))
+    );
+    if (!existing && window.SupabaseSync && typeof window.SupabaseSync.findResidentOnline === 'function') {
+      existing = await window.SupabaseSync.findResidentOnline(nik, cleanPhone);
+    }
     if (existing) {
-      alert(`Warga dengan NIK ${nik} sudah terdaftar (${existing.nama} - ${existing.alamat}). Silakan langsung login.`);
+      alert(`Warga dengan NIK / No. WA tersebut sudah terdaftar (${existing.nama} - ${existing.alamat}). Silakan langsung login.`);
       this.switchAuthTab('login');
       return;
     }
 
-    const cleanPhone = phone.startsWith('0') ? '62' + phone.slice(1) : phone;
-    let maxNum = 0;
-    (this.data.residents || []).forEach(r => {
-      const m = String(r.id || '').match(/\d+/);
-      if (m) {
-        const n = parseInt(m[0], 10);
-        if (n > maxNum) maxNum = n;
-      }
-    });
-    const nextSeq = Math.max(maxNum + 1, (this.data.residents || []).length + 1);
-    const newId = `W-${String(nextSeq).padStart(3, '0')}`;
+    // ID unik berbasis timestamp + random agar pendaftaran serentak banyak warga TIDAK pernah bertabrakan
+    const uniqueSuffix = Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 5).toUpperCase();
+    const newId = `W-${uniqueSuffix}`;
     const newResident = {
       id: newId,
       nama,
@@ -1923,6 +2004,8 @@ const App = {
       role: 'warga',
       name: newResident.nama,
       residentId: newId,
+      nik: newResident.nik,
+      phone: newResident.phone,
       blok: newResident.blok,
       noRumah: newResident.noRumah,
       alamat: newResident.alamat
@@ -2229,7 +2312,7 @@ const App = {
     const wargaPersonalBox = document.getElementById('wargaPersonalStatus');
     if (wargaPersonalBox) {
       if (AppState.currentRole === 'warga') {
-        const resident = this.data.residents.find(r => r.id === AppState.currentResidentId) || this.data.residents[0];
+        const resident = this.getCurrentResident();
         const stWajib = resident ? this.getDuesStatus(resident.id, curYear, curMonth, 'wajib') : 'Belum';
         const stSosial = resident ? this.getDuesStatus(resident.id, curYear, curMonth, 'sosial') : 'Belum';
         const monthlyFee = Number(this.data.settings?.iuranWajibBulanan) || 50000;
@@ -2270,7 +2353,7 @@ const App = {
               `}
               ${linkedCol ? `
                 <button type="button" class="btn-outline-pill" style="border-color:#0f766e; color:#0f766e; font-weight:700; background:#ffffff;" onclick="App.switchBetweenCollectorAndResident('petugas')">
-                  🛡️ Tugas Petugas (${linkedCol.blokTugas})
+                  🛡️ ${linkedCol.role === 'ketua_rt' ? 'Mode Ketua RT' : (linkedCol.role === 'bendahara_rt' ? 'Mode Bendahara RT' : `Tugas Petugas (${linkedCol.blokTugas})`)}
                 </button>
               ` : ''}
             </div>
@@ -2328,7 +2411,22 @@ const App = {
           </div>
         `;
       } else {
-        wargaPersonalBox.innerHTML = '';
+        const curUser = AppState.currentUser || {};
+        const linkedRes = (AppState.currentRole === 'pengurus' && curUser.collectorId) ? this.findLinkedResidentForCollector(curUser) : null;
+        if (linkedRes) {
+          wargaPersonalBox.innerHTML = `
+            <div style="background: #f0f9ff; border: 1px solid #bae6fd; border-radius: 14px; padding: 12px 18px; margin-bottom: 18px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+              <div style="font-size: 13px; color: #0369a1; font-weight: 700;">
+                🛡️ Masuk sebagai <strong>${curUser.jabatan || 'Pengurus RT'}</strong> (${curUser.name})
+              </div>
+              <button type="button" class="btn-outline-pill" style="border-color: #0284c7; color: #0369a1; font-weight: 700; background: #ffffff;" onclick="App.switchBetweenCollectorAndResident('warga')">
+                🏠 Portal Warga Saya
+              </button>
+            </div>
+          `;
+        } else {
+          wargaPersonalBox.innerHTML = '';
+        }
       }
     }
 
@@ -4738,9 +4836,11 @@ const App = {
               </div>
             </td>
             <td>
-              <span class="badge-block" style="font-size: 11.5px; font-weight: 700; padding: 4px 10px; background: #e0f2fe; color: #0369a1; border-color: #bae6fd;">
-                📌 ${col.blokTugas}
-              </span>
+              ${col.role === 'ketua_rt'
+                ? `<span class="badge-block" style="font-size: 11.5px; font-weight: 700; padding: 4px 10px; background: #ede9fe; color: #5b21b6; border-color: #c4b5fd;">🛡️ Ketua RT (Semua Blok)</span>`
+                : (col.role === 'bendahara_rt'
+                    ? `<span class="badge-block" style="font-size: 11.5px; font-weight: 700; padding: 4px 10px; background: #dcfce7; color: #166534; border-color: #86efac;">💼 Bendahara Umum / RT</span>`
+                    : `<span class="badge-block" style="font-size: 11.5px; font-weight: 700; padding: 4px 10px; background: #e0f2fe; color: #0369a1; border-color: #bae6fd;">📌 ${col.blokTugas}</span>`)}
             </td>
             <td>
               <div style="display: flex; flex-direction: column; gap: 3px;">
@@ -5030,7 +5130,11 @@ const App = {
         <div class="petugas-card-info">
           <div style="font-weight: 800; font-size: 14px; color: #1e293b; display: flex; align-items: center; flex-wrap: wrap; gap: 6px;">
             <span>${col.nama}</span>
-            <span class="badge-block">${col.blokTugas}</span>
+            ${col.role === 'ketua_rt'
+              ? '<span class="badge-block" style="background:#ede9fe; color:#5b21b6; border-color:#c4b5fd;">🛡️ Ketua RT</span>'
+              : (col.role === 'bendahara_rt'
+                  ? '<span class="badge-block" style="background:#dcfce7; color:#166534; border-color:#86efac;">💼 Bendahara Umum / RT</span>'
+                  : `<span class="badge-block">${col.blokTugas}</span>`)}
           </div>
           <div style="font-size: 11.5px; color: #64748b; margin-top: 4px; line-height: 1.45; word-break: break-word;">
             Warga Asal: <strong>${asal}</strong> • User: <strong style="color: #0d9488;">${col.username}</strong> • Pass: <strong>${col.password}</strong> • WA: ${col.phone}
@@ -5052,6 +5156,25 @@ const App = {
     });
   },
 
+  onChangePetugasRole(roleVal) {
+    const blokEl = document.getElementById('petugasBlokTugas');
+    const userEl = document.getElementById('petugasUsername');
+    if (roleVal === 'ketua_rt' || roleVal === 'bendahara_rt') {
+      if (blokEl) {
+        blokEl.value = roleVal === 'ketua_rt' ? 'Ketua RT (Seluruh RT)' : 'Bendahara Umum (Seluruh RT)';
+        blokEl.readOnly = true;
+      }
+      if (userEl && !userEl.value.trim()) {
+        userEl.value = roleVal;
+      }
+    } else {
+      if (blokEl) {
+        if (blokEl.readOnly || blokEl.value.includes('Seluruh RT')) blokEl.value = '';
+        blokEl.readOnly = false;
+      }
+    }
+  },
+
   openAddPetugasForm() {
     this.populatePetugasResidentSelect('');
     const form = document.getElementById('formPetugasBlok');
@@ -5059,7 +5182,10 @@ const App = {
     document.getElementById('petugasFormId').value = '';
     document.getElementById('petugasResidentId').value = '';
     document.getElementById('petugasBlokAsal').value = '';
-    document.getElementById('formPetugasTitle').textContent = "Tambah Petugas Blok Baru (Ditugaskan dari Warga)";
+    const roleEl = document.getElementById('petugasRole');
+    if (roleEl) roleEl.value = 'petugas';
+    this.onChangePetugasRole('petugas');
+    document.getElementById('formPetugasTitle').textContent = "Tambah Petugas / Pengurus RT Baru";
     document.getElementById('petugasPassword').value = '123';
     const wrapper = document.getElementById('formPetugasWrapper');
     if (wrapper) wrapper.style.display = 'block';
@@ -5070,15 +5196,19 @@ const App = {
     const col = (this.data.collectors || []).find(c => c.id === id);
     if (!col) return;
     this.populatePetugasResidentSelect(col.residentId || '');
+    const colRole = col.role || 'petugas';
+    const roleEl = document.getElementById('petugasRole');
+    if (roleEl) roleEl.value = colRole;
     document.getElementById('petugasFormId').value = col.id;
     document.getElementById('petugasResidentId').value = col.residentId || '';
     document.getElementById('petugasBlokAsal').value = col.blokAsal || '';
     document.getElementById('petugasNama').value = col.nama;
     document.getElementById('petugasPhone').value = col.phone;
     document.getElementById('petugasBlokTugas').value = col.blokTugas;
+    this.onChangePetugasRole(colRole);
     document.getElementById('petugasUsername').value = col.username;
     document.getElementById('petugasPassword').value = col.password || '123';
-    document.getElementById('formPetugasTitle').textContent = `Edit Petugas: ${col.nama} (${col.blokTugas})`;
+    document.getElementById('formPetugasTitle').textContent = `Edit Akun: ${col.nama} (${col.blokTugas})`;
     const wrapper = document.getElementById('formPetugasWrapper');
     if (wrapper) wrapper.style.display = 'block';
     this.openModal('modalKelolaPetugas');
@@ -5109,9 +5239,13 @@ const App = {
     const id = document.getElementById('petugasFormId').value;
     const residentId = document.getElementById('petugasResidentId').value;
     const blokAsal = document.getElementById('petugasBlokAsal').value;
+    const colRole = document.getElementById('petugasRole')?.value || 'petugas';
     const nama = document.getElementById('petugasNama').value.trim();
     const phone = document.getElementById('petugasPhone').value.trim();
-    const blokTugas = document.getElementById('petugasBlokTugas').value.trim();
+    const blokTugasRaw = document.getElementById('petugasBlokTugas').value.trim();
+    const blokTugas = (colRole === 'ketua_rt')
+      ? 'Ketua RT (Seluruh RT)'
+      : (colRole === 'bendahara_rt' ? 'Bendahara Umum (Seluruh RT)' : blokTugasRaw);
     const username = document.getElementById('petugasUsername').value.trim();
     const password = document.getElementById('petugasPassword').value.trim();
 
@@ -5124,15 +5258,17 @@ const App = {
 
     const duplicate = this.data.collectors.find(c => c.username.toLowerCase() === username.toLowerCase() && c.id !== id);
     if (duplicate) {
-      alert(`Username "${username}" sudah digunakan oleh petugas lain! Gunakan username lain.`);
+      alert(`Username "${username}" sudah digunakan oleh akun lain! Gunakan username lain.`);
       return;
     }
 
     const cleanPhone = phone.startsWith('0') ? '62' + phone.slice(1) : phone;
 
     // Detect assigned blocks array
-    const assignedBlocks = [blokTugas];
-    if (blokTugas.toLowerCase().includes('blok a')) {
+    let assignedBlocks = [blokTugas];
+    if (colRole === 'ketua_rt' || colRole === 'bendahara_rt') {
+      assignedBlocks = ['ALL'];
+    } else if (blokTugas.toLowerCase().includes('blok a')) {
       assignedBlocks.push('Blok A1', 'Blok A2');
     } else if (blokTugas.toLowerCase().includes('blok b')) {
       assignedBlocks.push('Blok B1', 'Blok B2');
@@ -5152,11 +5288,12 @@ const App = {
         target.assignedBlocks = assignedBlocks;
         target.username = username;
         target.password = password;
+        target.role = colRole;
         savedCol = target;
       }
     } else {
       const newCol = {
-        id: `COL-${Date.now().toString().slice(-4)}`,
+        id: `COL-${Date.now().toString(36).toUpperCase().slice(-5)}`,
         residentId: residentId || '',
         blokAsal: blokAsal || '',
         nama,
@@ -5165,7 +5302,7 @@ const App = {
         assignedBlocks,
         username,
         password,
-        role: 'petugas'
+        role: colRole
       };
       this.data.collectors.push(newCol);
       savedCol = newCol;
@@ -5262,20 +5399,20 @@ const App = {
         return byIdent;
       }
     }
-    // Jika tidak ditemukan di memory lokal tetapi sesi aktif sebagai warga, daftarkan profilnya agar tidak tertukar!
-    if (AppState.currentUser && AppState.currentRole === 'warga' && AppState.currentUser.residentId) {
+    // Jika tidak ditemukan di memory lokal tetapi sesi aktif sebagai warga, buat entri lokal dari sesi agar TIDAK pernah tertukar ke residents[0]
+    if (AppState.currentUser && AppState.currentRole === 'warga' && (AppState.currentUser.residentId || AppState.currentUser.name)) {
       const cUser = AppState.currentUser;
       const newRes = {
-        id: cUser.residentId,
-        nama: cUser.name,
-        nik: cUser.username || cUser.nik || '',
+        id: cUser.residentId || ('W-' + Date.now().toString(36).toUpperCase()),
+        nama: cUser.name || 'Warga RT',
+        nik: cUser.nik || cUser.username || '',
         blok: cUser.blok || '',
         noRumah: cUser.noRumah || '',
         alamat: cUser.alamat || '',
         phone: cUser.phone || '',
         familyMembers: [],
         jumlahAnggota: 1,
-        statusHunian: 'Tetap',
+        statusHunian: 'Pemilik Tetap',
         statusAktif: 'Aktif'
       };
       if (!this.data.residents) this.data.residents = [];
@@ -5284,8 +5421,8 @@ const App = {
       AppState.currentResidentId = newRes.id;
       return newRes;
     }
-    // Fallback if role is warga: fallback to first resident
-    if (AppState.currentRole === 'warga' && Array.isArray(this.data.residents) && this.data.residents.length > 0) {
+    // Fallback demo hanya bila belum ada identitas sesi sama sekali
+    if (AppState.currentRole === 'warga' && !AppState.currentUser && Array.isArray(this.data.residents) && this.data.residents.length > 0) {
       AppState.currentResidentId = this.data.residents[0].id;
       return this.data.residents[0];
     }
