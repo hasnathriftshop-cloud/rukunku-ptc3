@@ -5077,6 +5077,9 @@ const App = {
     const phone = res.telepon || res.phone || '';
     if (phoneInput) phoneInput.value = phone;
 
+    const selectedRole = document.getElementById('petugasRole')?.value || 'petugas';
+    const cleanFirstName = (res.nama || '').toLowerCase().replace(/^(bpk\.|ibu\.|pak\.|bu\.)\s*/i, '').trim().split(' ')[0].replace(/[^a-z0-9]/g, '');
+
     // Detect block name for assignment: e.g. "Blok A1 No. 12" -> "Blok A"
     let blockCategory = res.blok || 'Blok A';
     const matchBlokLetter = (res.blok || '').match(/(Blok\s+[A-Za-z])/i);
@@ -5086,20 +5089,30 @@ const App = {
       const matchGeneral = (res.blok || '').match(/(Blok\s+[^\s,]+)/i);
       if (matchGeneral) blockCategory = matchGeneral[1];
     }
-    const blokTugasInput = document.getElementById('petugasBlokTugas');
-    if (blokTugasInput) blokTugasInput.value = blockCategory;
-
-    // Suggest username: petugas_a, petugas_b, or petugas_firstname
     const blockLetter = blockCategory.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const cleanFirstName = (res.nama || '').toLowerCase().replace(/^(bpk\.|ibu\.|pak\.|bu\.)\s*/i, '').trim().split(' ')[0].replace(/[^a-z0-9]/g, '');
 
-    let suggestedUsername = `petugas_${blockLetter.replace('blok', '')}`;
-    if (!suggestedUsername || suggestedUsername === 'petugas_') {
-      suggestedUsername = `petugas_${cleanFirstName}`;
-    }
-
+    const blokTugasInput = document.getElementById('petugasBlokTugas');
     const usernameInput = document.getElementById('petugasUsername');
-    if (usernameInput) usernameInput.value = suggestedUsername;
+
+    if (selectedRole === 'ketua_rt' || selectedRole === 'bendahara_rt') {
+      if (blokTugasInput) {
+        blokTugasInput.value = selectedRole === 'ketua_rt' ? 'Ketua RT (Seluruh RT)' : 'Bendahara Umum (Seluruh RT)';
+        blokTugasInput.readOnly = true;
+      }
+      const prefix = selectedRole === 'ketua_rt' ? 'ketua' : 'bendahara';
+      const suggested = cleanFirstName ? `${prefix}_${cleanFirstName}` : prefix;
+      if (usernameInput) usernameInput.value = suggested;
+    } else {
+      if (blokTugasInput) {
+        blokTugasInput.readOnly = false;
+        blokTugasInput.value = blockCategory;
+      }
+      let suggestedUsername = `petugas_${blockLetter.replace('blok', '')}`;
+      if (!suggestedUsername || suggestedUsername === 'petugas_') {
+        suggestedUsername = `petugas_${cleanFirstName}`;
+      }
+      if (usernameInput) usernameInput.value = suggestedUsername;
+    }
 
     const passwordInput = document.getElementById('petugasPassword');
     if (passwordInput && !passwordInput.value) {
@@ -5159,13 +5172,15 @@ const App = {
   onChangePetugasRole(roleVal) {
     const blokEl = document.getElementById('petugasBlokTugas');
     const userEl = document.getElementById('petugasUsername');
+    const namaVal = (document.getElementById('petugasNama')?.value || '').toLowerCase().replace(/^(bpk\.|ibu\.|pak\.|bu\.)\s*/i, '').trim().split(' ')[0].replace(/[^a-z0-9]/g, '');
     if (roleVal === 'ketua_rt' || roleVal === 'bendahara_rt') {
       if (blokEl) {
         blokEl.value = roleVal === 'ketua_rt' ? 'Ketua RT (Seluruh RT)' : 'Bendahara Umum (Seluruh RT)';
         blokEl.readOnly = true;
       }
-      if (userEl && !userEl.value.trim()) {
-        userEl.value = roleVal;
+      if (userEl && (!userEl.value.trim() || userEl.value.startsWith('petugas_') || userEl.value.startsWith('ketua') || userEl.value.startsWith('bendahara'))) {
+        const prefix = roleVal === 'ketua_rt' ? 'ketua' : 'bendahara';
+        userEl.value = namaVal ? `${prefix}_${namaVal}` : prefix;
       }
     } else {
       if (blokEl) {
