@@ -22,7 +22,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   
   <!-- Custom Modern Stylesheet -->
-  <link rel="stylesheet" href="css/style.css?v=20261207_02">
+  <link rel="stylesheet" href="css/style.css?v=20261207_03">
 </head>
 <body>
 
@@ -2904,21 +2904,27 @@
               </div>
             </div>
 
-            <div class="form-row">
-              <div class="form-group">
-                <label class="form-label">Blok Tugas / Tanggung Jawab *</label>
-                <input type="text" id="petugasBlokTugas" class="form-control" placeholder="Contoh: Blok A (atau Blok Melati)" required>
-                <span style="font-size: 11px; color: #64748b;">Nama blok yang akan ditagih oleh petugas ini</span>
-              </div>
-              <div class="form-group">
-                <label class="form-label">Username Login *</label>
-                <input type="text" id="petugasUsername" class="form-control" placeholder="Contoh: petugas_a" required>
-              </div>
+            <div class="form-group">
+              <label class="form-label">Blok Tugas / Tanggung Jawab *</label>
+              <input type="text" id="petugasBlokTugas" class="form-control" placeholder="Contoh: Blok A (atau Blok Melati)" required>
+              <span style="font-size: 11px; color: #64748b;">Nama blok yang akan ditagih (otomatis terisi "Seluruh RT" untuk Ketua RT / Bendahara)</span>
             </div>
 
-            <div class="form-group">
-              <label class="form-label">Password Login *</label>
-              <input type="text" id="petugasPassword" class="form-control" placeholder="Password akun petugas" required value="123">
+            <div id="petugasWargaLoginInfo" style="display: none; background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; border-radius: 12px; padding: 10px 14px; font-size: 12px; line-height: 1.5; margin-bottom: 12px;">
+              🔑 <strong>Login Pakai Akun Pribadi Warga:</strong> Warga ini cukup login menggunakan <strong>No. WA / NIK &amp; password akun pribadinya</strong>. Di dalam dashboard akan langsung tersedia tombol pilih mode <strong>Warga ↔ Pengurus / Petugas RT</strong>.
+            </div>
+
+            <div id="petugasManualCredsBox">
+              <div class="form-row">
+                <div class="form-group">
+                  <label class="form-label">Username Login</label>
+                  <input type="text" id="petugasUsername" class="form-control" placeholder="Contoh: petugas_a">
+                </div>
+                <div class="form-group">
+                  <label class="form-label">Password Login</label>
+                  <input type="text" id="petugasPassword" class="form-control" placeholder="Password akun" value="123">
+                </div>
+              </div>
             </div>
 
             <div class="petugas-form-actions">
@@ -3424,12 +3430,12 @@
   <!-- Supabase Official JS SDK via CDN -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <!-- Scripts with cache-busting -->
-  <script src="js/data.js?v=20261207_02"></script>
-  <script src="js/supabase-sync.js?v=20261207_02"></script>
-  <script src="js/cloud-sync.js?v=20261207_02"></script>
-  <script src="js/report-pdf.js?v=20261207_02"></script>
-  <script src="js/push-notif.js?v=20261207_02"></script>
-  <script src="js/app.js?v=20261207_02"></script>
+  <script src="js/data.js?v=20261207_03"></script>
+  <script src="js/supabase-sync.js?v=20261207_03"></script>
+  <script src="js/cloud-sync.js?v=20261207_03"></script>
+  <script src="js/report-pdf.js?v=20261207_03"></script>
+  <script src="js/push-notif.js?v=20261207_03"></script>
+  <script src="js/app.js?v=20261207_03"></script>
 
   <script>
     // Set default date picker values to today (bulletproof ready check)

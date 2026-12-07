@@ -1599,7 +1599,9 @@ const App = {
     }
 
     // C. Petugas Penagih Blok & Pengurus Khusus (Ketua RT / Bendahara Umum)
-    const collectorPassValid = collector && (pass === collector.password || pass === '123');
+    // Jika ditugaskan dari data warga (username diawali 'warga_'), langsung arahkan ke login akun pribadi Warga (Section D)
+    const isWargaSsoCollector = collector && String(collector.username || '').startsWith('warga_');
+    const collectorPassValid = collector && !isWargaSsoCollector && (pass === collector.password || pass === '123');
     if (collector && collectorPassValid) {
       const colRole = collector.role || 'petugas';
       if (colRole === 'ketua_rt' || colRole === 'bendahara_rt') {
@@ -4845,13 +4847,16 @@ const App = {
             </td>
             <td>
               <div style="display: flex; flex-direction: column; gap: 3px;">
-                <div style="font-size: 12px; color: #334155;">
-                  User: <strong style="color: #0f766e; font-family: monospace; font-size: 12px;">${col.username}</strong>
-                </div>
-                <div style="font-size: 12px; color: #64748b; display: flex; align-items: center; gap: 4px;">
-                  Pass: <span id="colPass_${col.id}" data-actual="${col.password}" data-hidden="true" style="font-family: monospace; font-weight: 700; color: #1e293b;">••••••</span>
-                  <button type="button" class="btn-icon-action" style="padding: 1px 4px; width: 22px; height: 22px; font-size: 11px;" title="Lihat / Sembunyikan Password" onclick="App.togglePetugasPasswordVisibility('colPass_${col.id}', this)">👁️</button>
-                </div>
+                ${String(col.username || '').startsWith('warga_')
+                  ? `<div style="font-size: 12px; color: #059669; font-weight: 700;">🔑 Akun Pribadi Warga</div>
+                     <div style="font-size: 11px; color: #64748b;">Login via No. WA / NIK warga</div>`
+                  : `<div style="font-size: 12px; color: #334155;">
+                       User: <strong style="color: #0f766e; font-family: monospace; font-size: 12px;">${col.username}</strong>
+                     </div>
+                     <div style="font-size: 12px; color: #64748b; display: flex; align-items: center; gap: 4px;">
+                       Pass: <span id="colPass_${col.id}" data-actual="${col.password}" data-hidden="true" style="font-family: monospace; font-weight: 700; color: #1e293b;">••••••</span>
+                       <button type="button" class="btn-icon-action" style="padding: 1px 4px; width: 22px; height: 22px; font-size: 11px;" title="Lihat / Sembunyikan Password" onclick="App.togglePetugasPasswordVisibility('colPass_${col.id}', this)">👁️</button>
+                     </div>`}
               </div>
             </td>
             <td>
@@ -5060,10 +5065,24 @@ const App = {
     sel.innerHTML = html;
   },
 
+  togglePetugasCredentialVisibility(hasWarga) {
+    const infoBox = document.getElementById('petugasWargaLoginInfo');
+    const credsBox = document.getElementById('petugasManualCredsBox');
+    if (infoBox) infoBox.style.display = hasWarga ? 'block' : 'none';
+    if (credsBox) credsBox.style.display = hasWarga ? 'none' : 'block';
+  },
+
   onSelectWargaForPetugas(residentId) {
-    if (!residentId) return;
+    if (!residentId) {
+      const idInput = document.getElementById('petugasResidentId');
+      if (idInput) idInput.value = '';
+      this.togglePetugasCredentialVisibility(false);
+      return;
+    }
     const res = (this.data.residents || []).find(r => r.id === residentId);
     if (!res) return;
+
+    this.togglePetugasCredentialVisibility(true);
 
     const idInput = document.getElementById('petugasResidentId');
     if (idInput) idInput.value = res.id;
@@ -5151,7 +5170,7 @@ const App = {
                   : `<span class="badge-block">${col.blokTugas}</span>`)}
           </div>
           <div style="font-size: 11.5px; color: #64748b; margin-top: 4px; line-height: 1.45; word-break: break-word;">
-            Warga Asal: <strong>${asal}</strong> • User: <strong style="color: #0d9488;">${col.username}</strong> • Pass: <strong>${col.password}</strong> • WA: ${col.phone}
+            Warga Asal: <strong>${asal}</strong> • ${String(col.username || '').startsWith('warga_') ? '<strong style="color:#059669;">🔑 Login Akun Pribadi Warga</strong>' : `User: <strong style="color: #0d9488;">${col.username}</strong> • Pass: <strong>${col.password}</strong>`} • WA: ${col.phone}
           </div>
         </div>
         <div class="petugas-card-actions">
@@ -5201,6 +5220,7 @@ const App = {
     const roleEl = document.getElementById('petugasRole');
     if (roleEl) roleEl.value = 'petugas';
     this.onChangePetugasRole('petugas');
+    this.togglePetugasCredentialVisibility(false);
     document.getElementById('formPetugasTitle').textContent = "Tambah Petugas / Pengurus RT Baru";
     document.getElementById('petugasPassword').value = '123';
     const wrapper = document.getElementById('formPetugasWrapper');
@@ -5222,6 +5242,8 @@ const App = {
     document.getElementById('petugasPhone').value = col.phone;
     document.getElementById('petugasBlokTugas').value = col.blokTugas;
     this.onChangePetugasRole(colRole);
+    const usesWargaSso = Boolean(col.residentId) && (!col.username || String(col.username).startsWith('warga_'));
+    this.togglePetugasCredentialVisibility(usesWargaSso);
     document.getElementById('petugasUsername').value = col.username;
     document.getElementById('petugasPassword').value = col.password || '123';
     document.getElementById('formPetugasTitle').textContent = `Edit Akun: ${col.nama} (${col.blokTugas})`;
@@ -5262,8 +5284,16 @@ const App = {
     const blokTugas = (colRole === 'ketua_rt')
       ? 'Ketua RT (Seluruh RT)'
       : (colRole === 'bendahara_rt' ? 'Bendahara Umum (Seluruh RT)' : blokTugasRaw);
-    const username = document.getElementById('petugasUsername').value.trim();
-    const password = document.getElementById('petugasPassword').value.trim();
+    let username = document.getElementById('petugasUsername').value.trim();
+    let password = document.getElementById('petugasPassword').value.trim();
+
+    if (residentId) {
+      // Gunakan login akun pribadi warga (tanpa perlu buat username & password terpisah)
+      const linkedRes = (this.data.residents || []).find(r => r.id === residentId);
+      const roleKey = colRole === 'petugas' ? 'petugas' : colRole;
+      username = `warga_${String(residentId).toLowerCase()}_${roleKey}`;
+      password = (linkedRes && linkedRes.password) ? linkedRes.password : '123456';
+    }
 
     if (!nama || !blokTugas || !username || !password) {
       alert("Harap lengkapi semua kolom yang wajib diisi!");
@@ -5274,7 +5304,9 @@ const App = {
 
     const duplicate = this.data.collectors.find(c => c.username.toLowerCase() === username.toLowerCase() && c.id !== id);
     if (duplicate) {
-      alert(`Username "${username}" sudah digunakan oleh akun lain! Gunakan username lain.`);
+      alert(residentId
+        ? `Warga "${nama}" sudah terdaftar dengan jabatan yang sama!`
+        : `Username "${username}" sudah digunakan oleh akun lain! Gunakan username lain.`);
       return;
     }
 
