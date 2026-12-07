@@ -22,7 +22,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   
   <!-- Custom Modern Stylesheet -->
-  <link rel="stylesheet" href="css/style.css?v=20261207_03">
+  <link rel="stylesheet" href="css/style.css?v=20261207_04">
 </head>
 <body>
 
@@ -1294,6 +1294,8 @@
               </button>
             </div>
           </div>
+
+          <div id="masjidRoleSwitcherSlot"></div>
 
           <!-- Hero KPI Card: Saldo Kas Utama Masjid -->
           <div class="masjid-hero-card">
@@ -2880,8 +2882,9 @@
               <label class="form-label" style="font-weight: 700; color: #0f766e;">Jabatan / Peran Akses *</label>
               <select id="petugasRole" class="form-control" onchange="App.onChangePetugasRole(this.value)">
                 <option value="petugas">📌 Petugas Penagih Blok (Akses per Blok Tugas)</option>
-                <option value="ketua_rt">🛡️ Ketua RT (Akses Penuh RT tanpa login admin)</option>
-                <option value="bendahara_rt">💼 Bendahara Umum / Bendahara RT (Akses Penuh Kas RT tanpa login admin)</option>
+                <option value="ketua_rt">🛡️ Ketua RT (Monitoring RT, Warga, Iuran &amp; Laporan)</option>
+                <option value="bendahara_rt">💼 Bendahara Umum / RT (Kas, Setoran, Iuran &amp; Talangan)</option>
+                <option value="admin_masjid">🕌 Admin / Takmir Masjid Sabilillah</option>
               </select>
             </div>
 
@@ -3430,12 +3433,12 @@
   <!-- Supabase Official JS SDK via CDN -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <!-- Scripts with cache-busting -->
-  <script src="js/data.js?v=20261207_03"></script>
-  <script src="js/supabase-sync.js?v=20261207_03"></script>
-  <script src="js/cloud-sync.js?v=20261207_03"></script>
-  <script src="js/report-pdf.js?v=20261207_03"></script>
-  <script src="js/push-notif.js?v=20261207_03"></script>
-  <script src="js/app.js?v=20261207_03"></script>
+  <script src="js/data.js?v=20261207_04"></script>
+  <script src="js/supabase-sync.js?v=20261207_04"></script>
+  <script src="js/cloud-sync.js?v=20261207_04"></script>
+  <script src="js/report-pdf.js?v=20261207_04"></script>
+  <script src="js/push-notif.js?v=20261207_04"></script>
+  <script src="js/app.js?v=20261207_04"></script>
 
   <script>
     // Set default date picker values to today (bulletproof ready check)

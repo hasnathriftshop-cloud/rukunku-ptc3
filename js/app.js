@@ -456,6 +456,18 @@ const App = {
 
   // Switch Active View / Tab
   switchTab(tabName) {
+    const colSubRole = AppState.currentUser?.collectorRole;
+    if (AppState.currentRole === 'pengurus' && colSubRole === 'ketua_rt') {
+      if (['setoran-blok', 'talangan', 'kelola-petugas'].includes(tabName)) {
+        alert('Menu ini dikelola khusus oleh Bendahara / Admin sistem.');
+        return;
+      }
+    } else if (AppState.currentRole === 'pengurus' && colSubRole === 'bendahara_rt') {
+      if (['kelola-petugas', 'masjid-dashboard'].includes(tabName)) {
+        alert('Menu ini bukan bagian dari akses Bendahara RT.');
+        return;
+      }
+    }
     AppState.activeTab = tabName;
     this.data = DB.load(); // Selalu pastikan membaca data terbaru dari storage saat pindah tab
 
@@ -708,10 +720,13 @@ const App = {
     const isPetugas = AppState.currentRole === 'petugas';
     const isWarga = !isMasjid && !isPengurus && !isPetugas;
     const hideHeaderTools = isWarga || isMasjid;
+    const subRole = AppState.currentUser?.collectorRole || '';
     document.body.classList.toggle('role-pengurus', isPengurus);
     document.body.classList.toggle('role-petugas', isPetugas);
     document.body.classList.toggle('role-warga', isWarga);
     document.body.classList.toggle('role-masjid', isMasjid);
+    document.body.classList.toggle('subrole-ketua-rt', isPengurus && subRole === 'ketua_rt');
+    document.body.classList.toggle('subrole-bendahara-rt', isPengurus && subRole === 'bendahara_rt');
 
     const cloudSyncPill = document.getElementById('cloudSyncPill');
     if (cloudSyncPill) cloudSyncPill.style.display = hideHeaderTools ? 'none' : '';
@@ -729,10 +744,12 @@ const App = {
 
     if (isMasjid) {
       const s = this.data.masjidSettings || {};
+      const user = AppState.currentUser || {};
+      const displayMasjidName = (user.collectorId && user.name) ? user.name : (s.ketuaDkm || 'DKM Sabilillah');
       if (rolePillText) rolePillText.textContent = 'Mode: DKM Masjid Sabilillah';
-      if (userNameDisplay) userNameDisplay.textContent = s.ketuaDkm || 'DKM Sabilillah';
+      if (userNameDisplay) userNameDisplay.textContent = displayMasjidName;
       if (userRoleDisplay) userRoleDisplay.textContent = 'Admin / Bendahara Masjid';
-      if (avatarImg) avatarImg.textContent = 'MS';
+      if (avatarImg) avatarImg.textContent = displayMasjidName.split(' ').map(n => n[0]).join('').slice(0, 2) || 'MS';
 
       if (dashboardTitleText) dashboardTitleText.textContent = 'Dashboard Kas Masjid Sabilillah';
       if (dashboardSubText) dashboardSubText.textContent = 'Dewan Kemakmuran Masjid (DKM) • Transparansi Keuangan, Kotak Amal, & Aset';
@@ -1604,6 +1621,28 @@ const App = {
     const collectorPassValid = collector && !isWargaSsoCollector && (pass === collector.password || pass === '123');
     if (collector && collectorPassValid) {
       const colRole = collector.role || 'petugas';
+      if (colRole === 'admin_masjid') {
+        const user = {
+          role: 'admin_masjid',
+          collectorRole: 'admin_masjid',
+          collectorId: collector.id,
+          name: collector.nama,
+          username: collector.username,
+          phone: String(collector.phone || ''),
+          namaMasjid: this.data.masjidSettings?.namaMasjid || 'Masjid Sabilillah'
+        };
+        this.setAuthSession(user);
+        document.querySelectorAll('.modal-overlay').forEach(m => m.classList.remove('active'));
+        this.showAppLayout();
+        this.renderRoleUI();
+        this.renderMasjidDashboard();
+        this.renderMasjidKas();
+        this.renderMasjidAset();
+        this.renderMasjidLaporan();
+        alert(`Selamat datang, ${collector.nama}! (Admin Masjid Sabilillah)`);
+        this.switchTab('masjid-dashboard');
+        return;
+      }
       if (colRole === 'ketua_rt' || colRole === 'bendahara_rt') {
         const jabatanText = colRole === 'ketua_rt' ? 'Ketua RT' : 'Bendahara Umum / RT';
         const user = {
@@ -1748,19 +1787,64 @@ const App = {
     }) || null;
   },
 
-  findLinkedCollectorForResident(resident) {
-    if (!resident) return null;
+  findLinkedCollectorsForResident(resident) {
+    if (!resident) return [];
     const rPhone = String(resident.phone || '').replace(/^'/, '').replace(/\D/g, '');
     const rNama = String(resident.nama || '').trim().toLowerCase();
-    return (this.data.collectors || []).find(c => {
+    return (this.data.collectors || []).filter(c => {
       if (c.residentId && c.residentId === resident.id) return true;
       const cPhone = String(c.phone || '').replace(/^'/, '').replace(/\D/g, '');
       const cNama = String(c.nama || '').trim().toLowerCase();
       return (rPhone && cPhone && (cPhone === rPhone || cPhone.endsWith(rPhone.slice(-9)))) || (rNama && cNama === rNama);
-    }) || null;
+    });
   },
 
-  switchBetweenCollectorAndResident(targetRole) {
+  findLinkedCollectorForResident(resident) {
+    return this.findLinkedCollectorsForResident(resident)[0] || null;
+  },
+
+  buildRoleSwitchButtonsHtml({ excludeRole = '', excludeColId = '', includeWargaBtn = true } = {}) {
+    const curUser = AppState.currentUser || {};
+    let res = null;
+    if (AppState.currentRole === 'warga') {
+      res = this.getCurrentResident();
+    } else if (curUser.collectorId) {
+      const col = (this.data.collectors || []).find(c => c.id === curUser.collectorId) || curUser;
+      res = this.findLinkedResidentForCollector(col);
+    }
+    const cols = res ? this.findLinkedCollectorsForResident(res) : [];
+    const btns = [];
+
+    if (includeWargaBtn && AppState.currentRole !== 'warga' && res) {
+      btns.push(`
+        <button type="button" class="btn-outline-pill" style="border-color: #0284c7; color: #0369a1; font-weight: 700; background: #f0f9ff;" onclick="App.switchBetweenCollectorAndResident('warga')">
+          🏠 Portal Warga Saya
+        </button>
+      `);
+    }
+
+    cols.forEach(col => {
+      if (excludeColId && col.id === excludeColId) return;
+      const r = col.role || 'petugas';
+      if (excludeRole && r === excludeRole && !excludeColId) return;
+      const label = r === 'ketua_rt'
+        ? '🛡️ Mode Ketua RT'
+        : (r === 'bendahara_rt'
+            ? '💼 Mode Bendahara RT'
+            : (r === 'admin_masjid'
+                ? '🕌 Admin Masjid'
+                : `🛡️ Tugas Petugas (${col.blokTugas})`));
+      btns.push(`
+        <button type="button" class="btn-outline-pill" style="border-color:#0f766e; color:#0f766e; font-weight:700; background:#ffffff;" onclick="App.switchBetweenCollectorAndResident('${r}', '${col.id}')">
+          ${label}
+        </button>
+      `);
+    });
+
+    return btns.join('');
+  },
+
+  switchBetweenCollectorAndResident(targetRole, targetColId = null) {
     const curUser = AppState.currentUser || {};
     if (targetRole === 'warga') {
       const col = (this.data.collectors || []).find(c => c.id === curUser.collectorId) || curUser;
@@ -1787,14 +1871,41 @@ const App = {
       this.renderWargaMasjidTransparansi();
       if (window.PushNotif) window.PushNotif.initForCurrentSession();
       this.switchTab('dashboard');
-    } else if (targetRole === 'petugas') {
-      const res = (this.data.residents || []).find(r => r.id === (AppState.currentResidentId || curUser.residentId));
-      const col = this.findLinkedCollectorForResident(res);
+    } else {
+      let res = null;
+      if (AppState.currentRole === 'warga') {
+        res = this.getCurrentResident();
+      } else if (curUser.collectorId) {
+        const curCol = (this.data.collectors || []).find(c => c.id === curUser.collectorId) || curUser;
+        res = this.findLinkedResidentForCollector(curCol);
+      }
+      const cols = res ? this.findLinkedCollectorsForResident(res) : [];
+      const col = (targetColId ? cols.find(c => c.id === targetColId) : null) ||
+                  cols.find(c => (c.role || 'petugas') === targetRole) ||
+                  cols[0];
       if (!col) {
-        alert('Akun Anda tidak terdaftar sebagai Petugas atau Pengurus RT.');
+        alert('Akun Anda tidak terdaftar pada jabatan tersebut.');
         return;
       }
       const colRole = col.role || 'petugas';
+      if (colRole === 'admin_masjid') {
+        this.setAuthSession({
+          role: 'admin_masjid',
+          collectorRole: 'admin_masjid',
+          collectorId: col.id,
+          name: col.nama,
+          username: col.username,
+          phone: String(col.phone || ''),
+          namaMasjid: this.data.masjidSettings?.namaMasjid || 'Masjid Sabilillah'
+        });
+        this.renderRoleUI();
+        this.renderMasjidDashboard();
+        this.renderMasjidKas();
+        this.renderMasjidAset();
+        this.renderMasjidLaporan();
+        this.switchTab('masjid-dashboard');
+        return;
+      }
       if (colRole === 'ketua_rt' || colRole === 'bendahara_rt') {
         const jabatanText = colRole === 'ketua_rt' ? 'Ketua RT' : 'Bendahara Umum / RT';
         this.setAuthSession({
@@ -2324,7 +2435,7 @@ const App = {
 
         const getBadgeCls = (st) => st === 'Lunas' ? 'badge-approved' : (st === 'Pending' ? 'badge-pending' : 'badge-keluar');
 
-        const linkedCol = resident ? this.findLinkedCollectorForResident(resident) : null;
+        const roleSwitchBtns = resident ? this.buildRoleSwitchButtonsHtml({ includeWargaBtn: false }) : '';
 
         wargaPersonalBox.innerHTML = `
           <div style="background: #f0fdfa; border: 1px solid #ccfbf1; border-radius: 16px; padding: 16px 20px; margin-bottom: 22px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
@@ -2354,11 +2465,7 @@ const App = {
                   ✅ Lunas • Cetak Bukti Kwitansi
                 </button>
               `}
-              ${linkedCol ? `
-                <button type="button" class="btn-outline-pill" style="border-color:#0f766e; color:#0f766e; font-weight:700; background:#ffffff;" onclick="App.switchBetweenCollectorAndResident('petugas')">
-                  🛡️ ${linkedCol.role === 'ketua_rt' ? 'Mode Ketua RT' : (linkedCol.role === 'bendahara_rt' ? 'Mode Bendahara RT' : `Tugas Petugas (${linkedCol.blokTugas})`)}
-                </button>
-              ` : ''}
+              ${roleSwitchBtns}
             </div>
           </div>
           <div id="wargaPushNotifSlot" style="margin-bottom: 18px;"></div>
@@ -2383,7 +2490,7 @@ const App = {
           .reduce((sum, s) => sum + (Number(s.nominalTotal) || 0), 0);
         const kasDiTangan = Math.max(0, totalUang - remitted);
 
-        const linkedRes = this.findLinkedResidentForCollector(user);
+        const switchBtns = this.buildRoleSwitchButtonsHtml({ excludeColId: user.collectorId, includeWargaBtn: true });
         wargaPersonalBox.innerHTML = `
           <div style="background: linear-gradient(135deg, #f0fdfa, #ccfbf1); border: 1px solid #99f6e4; border-radius: 16px; padding: 18px 22px; margin-bottom: 22px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; box-shadow: 0 4px 12px rgba(13, 148, 136, 0.08);">
             <div>
@@ -2405,26 +2512,22 @@ const App = {
               <button class="btn-outline-pill" style="border-color: #0d9488; color: #0d9488; font-weight: 700; background: #fff;" onclick="App.switchTab('setoran-blok')">
                 📤 Setor Kas ke Bendahara
               </button>
-              ${linkedRes ? `
-                <button type="button" class="btn-outline-pill" style="border-color: #0284c7; color: #0369a1; font-weight: 700; background: #f0f9ff;" onclick="App.switchBetweenCollectorAndResident('warga')">
-                  🏠 Portal Warga Saya
-                </button>
-              ` : ''}
+              ${switchBtns}
             </div>
           </div>
         `;
       } else {
         const curUser = AppState.currentUser || {};
-        const linkedRes = (AppState.currentRole === 'pengurus' && curUser.collectorId) ? this.findLinkedResidentForCollector(curUser) : null;
-        if (linkedRes) {
+        const switchBtns = (AppState.currentRole === 'pengurus' && curUser.collectorId)
+          ? this.buildRoleSwitchButtonsHtml({ excludeColId: curUser.collectorId, includeWargaBtn: true })
+          : '';
+        if (switchBtns) {
           wargaPersonalBox.innerHTML = `
             <div style="background: #f0f9ff; border: 1px solid #bae6fd; border-radius: 14px; padding: 12px 18px; margin-bottom: 18px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
               <div style="font-size: 13px; color: #0369a1; font-weight: 700;">
                 🛡️ Masuk sebagai <strong>${curUser.jabatan || 'Pengurus RT'}</strong> (${curUser.name})
               </div>
-              <button type="button" class="btn-outline-pill" style="border-color: #0284c7; color: #0369a1; font-weight: 700; background: #ffffff;" onclick="App.switchBetweenCollectorAndResident('warga')">
-                🏠 Portal Warga Saya
-              </button>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">${switchBtns}</div>
             </div>
           `;
         } else {
@@ -4843,7 +4946,9 @@ const App = {
                 ? `<span class="badge-block" style="font-size: 11.5px; font-weight: 700; padding: 4px 10px; background: #ede9fe; color: #5b21b6; border-color: #c4b5fd;">🛡️ Ketua RT (Semua Blok)</span>`
                 : (col.role === 'bendahara_rt'
                     ? `<span class="badge-block" style="font-size: 11.5px; font-weight: 700; padding: 4px 10px; background: #dcfce7; color: #166534; border-color: #86efac;">💼 Bendahara Umum / RT</span>`
-                    : `<span class="badge-block" style="font-size: 11.5px; font-weight: 700; padding: 4px 10px; background: #e0f2fe; color: #0369a1; border-color: #bae6fd;">📌 ${col.blokTugas}</span>`)}
+                    : (col.role === 'admin_masjid'
+                        ? `<span class="badge-block" style="font-size: 11.5px; font-weight: 700; padding: 4px 10px; background: #ecfdf5; color: #047857; border-color: #6ee7b7;">🕌 Admin Masjid Sabilillah</span>`
+                        : `<span class="badge-block" style="font-size: 11.5px; font-weight: 700; padding: 4px 10px; background: #e0f2fe; color: #0369a1; border-color: #bae6fd;">📌 ${col.blokTugas}</span>`))}
             </td>
             <td>
               <div style="display: flex; flex-direction: column; gap: 3px;">
@@ -5114,12 +5219,14 @@ const App = {
     const blokTugasInput = document.getElementById('petugasBlokTugas');
     const usernameInput = document.getElementById('petugasUsername');
 
-    if (selectedRole === 'ketua_rt' || selectedRole === 'bendahara_rt') {
+    if (selectedRole === 'ketua_rt' || selectedRole === 'bendahara_rt' || selectedRole === 'admin_masjid') {
       if (blokTugasInput) {
-        blokTugasInput.value = selectedRole === 'ketua_rt' ? 'Ketua RT (Seluruh RT)' : 'Bendahara Umum (Seluruh RT)';
+        blokTugasInput.value = selectedRole === 'ketua_rt'
+          ? 'Ketua RT (Seluruh RT)'
+          : (selectedRole === 'bendahara_rt' ? 'Bendahara Umum (Seluruh RT)' : 'Admin Masjid Sabilillah');
         blokTugasInput.readOnly = true;
       }
-      const prefix = selectedRole === 'ketua_rt' ? 'ketua' : 'bendahara';
+      const prefix = selectedRole === 'ketua_rt' ? 'ketua' : (selectedRole === 'bendahara_rt' ? 'bendahara' : 'masjid');
       const suggested = cleanFirstName ? `${prefix}_${cleanFirstName}` : prefix;
       if (usernameInput) usernameInput.value = suggested;
     } else {
@@ -5167,7 +5274,9 @@ const App = {
               ? '<span class="badge-block" style="background:#ede9fe; color:#5b21b6; border-color:#c4b5fd;">🛡️ Ketua RT</span>'
               : (col.role === 'bendahara_rt'
                   ? '<span class="badge-block" style="background:#dcfce7; color:#166534; border-color:#86efac;">💼 Bendahara Umum / RT</span>'
-                  : `<span class="badge-block">${col.blokTugas}</span>`)}
+                  : (col.role === 'admin_masjid'
+                      ? '<span class="badge-block" style="background:#ecfdf5; color:#047857; border-color:#6ee7b7;">🕌 Admin Masjid</span>'
+                      : `<span class="badge-block">${col.blokTugas}</span>`))}
           </div>
           <div style="font-size: 11.5px; color: #64748b; margin-top: 4px; line-height: 1.45; word-break: break-word;">
             Warga Asal: <strong>${asal}</strong> • ${String(col.username || '').startsWith('warga_') ? '<strong style="color:#059669;">🔑 Login Akun Pribadi Warga</strong>' : `User: <strong style="color: #0d9488;">${col.username}</strong> • Pass: <strong>${col.password}</strong>`} • WA: ${col.phone}
@@ -5193,18 +5302,20 @@ const App = {
     const blokEl = document.getElementById('petugasBlokTugas');
     const userEl = document.getElementById('petugasUsername');
     const namaVal = (document.getElementById('petugasNama')?.value || '').toLowerCase().replace(/^(bpk\.|ibu\.|pak\.|bu\.)\s*/i, '').trim().split(' ')[0].replace(/[^a-z0-9]/g, '');
-    if (roleVal === 'ketua_rt' || roleVal === 'bendahara_rt') {
+    if (roleVal === 'ketua_rt' || roleVal === 'bendahara_rt' || roleVal === 'admin_masjid') {
       if (blokEl) {
-        blokEl.value = roleVal === 'ketua_rt' ? 'Ketua RT (Seluruh RT)' : 'Bendahara Umum (Seluruh RT)';
+        blokEl.value = roleVal === 'ketua_rt'
+          ? 'Ketua RT (Seluruh RT)'
+          : (roleVal === 'bendahara_rt' ? 'Bendahara Umum (Seluruh RT)' : 'Admin Masjid Sabilillah');
         blokEl.readOnly = true;
       }
-      if (userEl && (!userEl.value.trim() || userEl.value.startsWith('petugas_') || userEl.value.startsWith('ketua') || userEl.value.startsWith('bendahara'))) {
-        const prefix = roleVal === 'ketua_rt' ? 'ketua' : 'bendahara';
+      if (userEl && (!userEl.value.trim() || userEl.value.startsWith('petugas_') || userEl.value.startsWith('ketua') || userEl.value.startsWith('bendahara') || userEl.value.startsWith('masjid'))) {
+        const prefix = roleVal === 'ketua_rt' ? 'ketua' : (roleVal === 'bendahara_rt' ? 'bendahara' : 'masjid');
         userEl.value = namaVal ? `${prefix}_${namaVal}` : prefix;
       }
     } else {
       if (blokEl) {
-        if (blokEl.readOnly || blokEl.value.includes('Seluruh RT')) blokEl.value = '';
+        if (blokEl.readOnly || blokEl.value.includes('Seluruh RT') || blokEl.value.includes('Masjid Sabilillah')) blokEl.value = '';
         blokEl.readOnly = false;
       }
     }
@@ -5283,7 +5394,9 @@ const App = {
     const blokTugasRaw = document.getElementById('petugasBlokTugas').value.trim();
     const blokTugas = (colRole === 'ketua_rt')
       ? 'Ketua RT (Seluruh RT)'
-      : (colRole === 'bendahara_rt' ? 'Bendahara Umum (Seluruh RT)' : blokTugasRaw);
+      : (colRole === 'bendahara_rt'
+          ? 'Bendahara Umum (Seluruh RT)'
+          : (colRole === 'admin_masjid' ? 'Admin Masjid Sabilillah' : blokTugasRaw));
     let username = document.getElementById('petugasUsername').value.trim();
     let password = document.getElementById('petugasPassword').value.trim();
 
@@ -5316,6 +5429,8 @@ const App = {
     let assignedBlocks = [blokTugas];
     if (colRole === 'ketua_rt' || colRole === 'bendahara_rt') {
       assignedBlocks = ['ALL'];
+    } else if (colRole === 'admin_masjid') {
+      assignedBlocks = ['MASJID'];
     } else if (blokTugas.toLowerCase().includes('blok a')) {
       assignedBlocks.push('Blok A1', 'Blok A2');
     } else if (blokTugas.toLowerCase().includes('blok b')) {
@@ -6776,6 +6891,20 @@ const App = {
   // =========================================================================
 
   renderMasjidDashboard() {
+    const switcherSlot = document.getElementById('masjidRoleSwitcherSlot');
+    if (switcherSlot) {
+      const curUser = AppState.currentUser || {};
+      const switchBtns = (AppState.currentRole === 'admin_masjid' && curUser.collectorId)
+        ? this.buildRoleSwitchButtonsHtml({ excludeColId: curUser.collectorId, includeWargaBtn: true })
+        : '';
+      switcherSlot.innerHTML = switchBtns
+        ? `<div style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:14px; padding:12px 16px; margin-bottom:16px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
+             <div style="font-size:12.5px; color:#166534; font-weight:700;">🕌 Login sebagai <strong>${curUser.name || 'Admin Masjid'}</strong> (Akses Multi-Peran)</div>
+             <div style="display:flex; gap:8px; flex-wrap:wrap;">${switchBtns}</div>
+           </div>`
+        : '';
+    }
+
     const s = this.data.masjidSettings || {};
     const txs = this.data.masjidTransactions || [];
     const assets = this.data.masjidAssets || [];

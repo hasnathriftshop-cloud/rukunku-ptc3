@@ -5300,6 +5300,40 @@ body:not(.role-pengurus):not(.role-petugas) .pengurus-petugas-only {
   font-size: 11px;
 }
 
+/* ============================================================================
+   ROLE-BASED ACCESS CONTROL: KETUA RT & BENDAHARA RT
+   ============================================================================ */
+body.subrole-ketua-rt [data-tab="setoran-blok"],
+body.subrole-ketua-rt [data-tab="talangan"],
+body.subrole-ketua-rt [data-tab="kelola-petugas"],
+body.subrole-ketua-rt a.sidebar-sublink[onclick*="openPengaturanModal"],
+body.subrole-ketua-rt a.sidebar-sublink[onclick*="openKelolaBlokModal"],
+body.subrole-ketua-rt a.sidebar-sublink[onclick*="openKelolaKategoriModal"],
+body.subrole-ketua-rt a.sidebar-sublink[onclick*="openKelolaPetugasModal"],
+body.subrole-ketua-rt a.sidebar-sublink[onclick*="CloudSync.openSyncModal"],
+body.subrole-ketua-rt #cloudSyncPill,
+body.subrole-ketua-rt .fab-add.pengurus-only,
+body.subrole-ketua-rt #view-kas .btn-teal-pill,
+body.subrole-ketua-rt #view-kas .btn-action-red,
+body.subrole-ketua-rt #view-kas .btn-action-teal,
+body.subrole-ketua-rt #view-warga .warga-header-actions .btn-outline-pill {
+  display: none !important;
+}
+
+body.subrole-bendahara-rt [data-tab="kelola-petugas"],
+body.subrole-bendahara-rt [data-tab="masjid-dashboard"],
+body.subrole-bendahara-rt a.sidebar-sublink[onclick*="openPengaturanModal"],
+body.subrole-bendahara-rt a.sidebar-sublink[onclick*="openKelolaBlokModal"],
+body.subrole-bendahara-rt a.sidebar-sublink[onclick*="openKelolaKategoriModal"],
+body.subrole-bendahara-rt a.sidebar-sublink[onclick*="openKelolaPetugasModal"],
+body.subrole-bendahara-rt a.sidebar-sublink[onclick*="CloudSync.openSyncModal"],
+body.subrole-bendahara-rt #cloudSyncPill,
+body.subrole-bendahara-rt #view-warga .warga-header-actions .btn-outline-pill,
+body.subrole-bendahara-rt #view-warga .warga-add-btn,
+body.subrole-bendahara-rt #view-warga .btn-action-red {
+  display: none !important;
+}
+
 
 
 
