@@ -2,7 +2,7 @@
  * RukunKu Service Worker (PWA Offline & Caching Strategy)
  * Versi: 2026-12-01
  */
-const CACHE_NAME = 'rukunku-static-v20261207_01';
+const CACHE_NAME = 'rukunku-static-v20261207_02';
 
 const CORE_ASSETS = [
   '/',

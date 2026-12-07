@@ -1542,7 +1542,8 @@ const App = {
 
       const user = {
         role: 'pengurus',
-        name: this.data.settings?.ketuaRt || 'Pengurus RT',
+        jabatan: 'Admin Sistem',
+        name: 'Admin',
         username: admin.username || 'admin'
       };
       this.setAuthSession(user);
@@ -1561,7 +1562,7 @@ const App = {
       this.renderTalangan();
       this.renderFinancialReport();
 
-      alert(`Selamat datang kembali, ${user.name}! (Pengurus / Bendahara Umum)`);
+      alert(`Selamat datang kembali, Admin!`);
       if (window.PushNotif) window.PushNotif.initForCurrentSession();
       this.switchTab('dashboard');
       return;
